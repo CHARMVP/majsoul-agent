@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "雀魂 AI 助手 (Copilot Bridge)",
+  "version": "1.0.0",
+  "description": "零手动注入连接雀魂网页端与 GitHub Copilot 麻将 Agent：document_start 只读 WS 采集、游戏内透明 HUD 与自动出牌执行器。",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://game.maj-soul.com/*",
+    "https://game.mahjongsoul.com/*",
+    "https://mahjongsoul.game.yo-star.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "雀魂 AI 助手 (Copilot)",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://game.maj-soul.com/*",
+        "https://game.mahjongsoul.com/*",
+        "https://mahjongsoul.game.yo-star.com/*"
+      ],
+      "js": ["main-world-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://game.maj-soul.com/*",
+        "https://game.mahjongsoul.com/*",
+        "https://mahjongsoul.game.yo-star.com/*"
+      ],
+      "js": ["content-bridge.js", "drawer.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

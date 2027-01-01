@@ -1,0 +1,17 @@
+{
+  "name": "majsoul-agent",
+  "version": "0.1.0",
+  "description": "Computer-use AI agent and Copilot Canvas control panel for playing Mahjong Soul (雀魂)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "desktop": "electron desktop/main.mjs",
+    "server": "node src/server/app-server.mjs"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
