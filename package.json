@@ -1,6 +1,6 @@
 {
   "name": "majsoul-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Computer-use AI agent and Copilot Canvas control panel for playing Mahjong Soul (雀魂)",
   "type": "module",
   "scripts": {

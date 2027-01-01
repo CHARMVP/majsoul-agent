@@ -57,10 +57,12 @@ const stores = new Map(); // baseDir -> MatchStore
 const panels = new Map(); // instanceId -> { server, url, matchId, store, sseClients }
 const mortalClient = new MortalClient();
 const mortalSyncedMatches = new Set();
+const mortalQueues = new Map(); // matchId -> Promise chain to serialize concurrent WS frames
+let lastMortalError = null;
 
 process.once("exit", () => mortalClient.close());
 
-async function syncMortalIfNeeded(matchId, store, { forceReplay = false } = {}) {
+async function _syncMortalSerial(matchId, store, { forceReplay = false } = {}) {
   const state = store.load(matchId);
   if (!mortalClient.availability().available) return state;
   const tracker = store.getWsTracker(matchId);
@@ -86,13 +88,46 @@ async function syncMortalIfNeeded(matchId, store, { forceReplay = false } = {}) 
       viewport: state.viewport,
     });
     mortalSyncedMatches.add(matchId);
+    lastMortalError = null;
     if (res.action) {
       return store.applyMortalDecision(matchId, res);
     }
     return store.load(matchId);
-  } catch {
+  } catch (err) {
+    lastMortalError = err?.message || String(err);
+    console.error(`[mortal] react failed (step=${state.wsStatus?.lastStep ?? "?"}): ${lastMortalError}`);
+    // Auto-heal once on transient Mortal desync by replaying the full current round cleanly!
+    mortalSyncedMatches.delete(matchId);
+    if (!forceReplay) {
+      const fullEvents = tracker.getRoundMjaiEvents();
+      if (fullEvents.length > 0) {
+        try {
+          const retryRes = await mortalClient.react(matchId, {
+            playerId: tracker.selfSeat,
+            events: fullEvents,
+            table: state.table,
+            viewport: state.viewport,
+          });
+          mortalSyncedMatches.add(matchId);
+          lastMortalError = null;
+          if (retryRes.action) return store.applyMortalDecision(matchId, retryRes);
+        } catch (retryErr) {
+          lastMortalError = retryErr?.message || String(retryErr);
+          console.error(`[mortal] replay failed (${fullEvents.length} evs): ${lastMortalError}`);
+        }
+      }
+    }
     return store.load(matchId);
   }
+}
+
+function syncMortalIfNeeded(matchId, store, opts = {}) {
+  const prev = mortalQueues.get(matchId) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(() => _syncMortalSerial(matchId, store, opts));
+  mortalQueues.set(matchId, next);
+  return next;
 }
 
 function getStore(ctx) {
@@ -121,6 +156,10 @@ const HUD_ACT_CN = {
 
 function buildHudPayload(state) {
   if (state.hudEnabled === false) return { enabled: false };
+  // Never draw stale on-disk hand markers when the live WS tracker has not yet synced the current round!
+  if (state.wsStatus && state.wsStatus.hasRound === false) {
+    return { enabled: true, paused: Boolean(state.paused), engine: state.engine || "llm", headline: "正在自动同步当前牌局...", markers: [] };
+  }
   const t = state.table;
   const a = state.analysis;
   const learning = state.latestLearning || null;
@@ -143,21 +182,67 @@ function buildHudPayload(state) {
           plan.actionType === "riichi"
             ? `▼ ${ownerPrefix}立直切 ${plan.tile || ""}`
             : `▼ ${ownerPrefix}切 ${plan.tile || ""}`;
+        const btnLbl = s.comboLabel
+          ? `▼ 选 ${s.comboLabel}`
+          : s.meldShape
+            ? `▼ ${ownerPrefix}${cnAct} ${s.meldShape}`
+            : `▼ ${ownerPrefix}${cnAct}`;
         markers.push({
           kind: isTile ? "tile" : "button",
           primary: true,
           normX: s.normX,
           normY: s.normY,
-          label: isTile ? tileLbl : `▼ ${ownerPrefix}${cnAct}`,
+          label: isTile ? tileLbl : btnLbl,
         });
       }
-      // Show local ML secondary blue box whenever local ML disagrees on EITHER actionType (e.g. riichi vs dama!) OR tile!
+      // For Chi (1 or multi-combo), also highlight the exact 2 hand tiles being consumed so the shape is unmistakable!
+      if (plan.actionType === "chi" && Array.isArray(plan.consumedTiles) && plan.consumedTiles.length > 0) {
+        const usedIdx = new Set();
+        for (const code of plan.consumedTiles) {
+          const idx = (a.handSlots || []).findIndex((slot, i) => slot.code === code && !usedIdx.has(i));
+          if (idx >= 0) {
+            usedIdx.add(idx);
+            try {
+              const pt = getHandTileTarget({
+                tileIndex: idx,
+                closedCount: a.handSlots.length,
+                isTsumoTile: false,
+                viewport: state.viewport,
+              });
+              markers.push({
+                kind: "tile",
+                primary: true,
+                normX: pt.normX,
+                normY: pt.normY,
+                label: `吃用 ${code}`,
+              });
+            } catch {}
+          }
+        }
+      }
+      // Show local ML secondary blue box whenever local ML disagrees on actionType, discard tile, OR Chi/Pon combo!
       const ma = state.mortalAdvice;
+      const normCombo = (s) =>
+        String(s || "")
+          .split("|")
+          .map((p) => p.replace(/[^0-9mpsz]/gi, "").toLowerCase())
+          .filter(Boolean)
+          .sort()
+          .join("|");
+      const mlComboDiffers =
+        ma &&
+        ["chi", "pon"].includes(ma.actionType) &&
+        ma.actionType === plan.actionType &&
+        ma.chosenCombo &&
+        plan.chosenCombo &&
+        normCombo(ma.chosenCombo) !== normCombo(plan.chosenCombo);
       const mlDisagrees =
         ma &&
         ma.actionType &&
         ma.actionType !== "wait" &&
-        (ma.actionType !== plan.actionType || (ma.tile && plan.tile && ma.tile !== plan.tile));
+        (ma.actionType !== plan.actionType ||
+          mlComboDiffers ||
+          (!["chi", "pon"].includes(ma.actionType) && ma.tile && plan.tile && ma.tile !== plan.tile));
       if (engine === "llm" && !isMlPrimary && mlDisagrees) {
         try {
           if (["discard", "riichi"].includes(ma.actionType) && ma.tile && typeof ma.tileIndex === "number") {
@@ -193,8 +278,30 @@ function buildHudPayload(state) {
               primary: false,
               normX: pt.normX,
               normY: pt.normY,
-              label: `ML ${cnMa}`,
+              label: ma.meldShape ? `ML ${cnMa} ${ma.meldShape}` : `ML ${cnMa}`,
             });
+            if (["chi", "pon"].includes(ma.actionType) && Array.isArray(ma.consumedTiles) && ma.consumedTiles.length > 0) {
+              const usedIdx = new Set();
+              for (const code of ma.consumedTiles) {
+                const idx = (a.handSlots || []).findIndex((slot, i) => slot.code === code && !usedIdx.has(i));
+                if (idx >= 0) {
+                  usedIdx.add(idx);
+                  const hpt = getHandTileTarget({
+                    tileIndex: idx,
+                    closedCount: a.handSlots.length,
+                    isTsumoTile: false,
+                    viewport: state.viewport,
+                  });
+                  markers.push({
+                    kind: "tile",
+                    primary: false,
+                    normX: hpt.normX,
+                    normY: hpt.normY,
+                    label: `ML ${cnMa}用 ${code}`,
+                  });
+                }
+              }
+            }
           }
         } catch {}
       }
@@ -202,6 +309,7 @@ function buildHudPayload(state) {
       // While Agent is thinking (or in ML mode), display local ML's instant pick directly on the hand!
       const ma = state.mortalAdvice;
       const cnMa = HUD_ACT_CN[ma.actionType] || ma.actionType;
+      const mlIsPrimary = engine === "mortal";
       try {
         if (["discard", "riichi"].includes(ma.actionType) && ma.tile && typeof ma.tileIndex === "number") {
           const pt = getHandTileTarget({
@@ -214,10 +322,10 @@ function buildHudPayload(state) {
           const mlLbl = ma.actionType === "riichi" ? `ML 立直${ma.tile}` : `ML ${ma.tile}`;
           markers.push({
             kind: "tile",
-            primary: engine === "mortal",
+            primary: mlIsPrimary,
             normX: pt.normX,
             normY: pt.normY,
-            label: engine === "mortal" ? primaryLbl : mlLbl,
+            label: mlIsPrimary ? primaryLbl : mlLbl,
           });
         } else {
           const pt = getActionButtonTarget({
@@ -225,13 +333,36 @@ function buildHudPayload(state) {
             availableActions: t.availableActions || [],
             viewport: state.viewport,
           });
+          const shapeSuffix = ma.meldShape ? ` ${ma.meldShape}` : "";
           markers.push({
             kind: "button",
-            primary: engine === "mortal",
+            primary: mlIsPrimary,
             normX: pt.normX,
             normY: pt.normY,
-            label: engine === "mortal" ? `▼ ${cnMa}` : `ML ${cnMa}`,
+            label: mlIsPrimary ? `▼ ${cnMa}${shapeSuffix}` : `ML ${cnMa}${shapeSuffix}`,
           });
+          if (["chi", "pon"].includes(ma.actionType) && Array.isArray(ma.consumedTiles) && ma.consumedTiles.length > 0) {
+            const usedIdx = new Set();
+            for (const code of ma.consumedTiles) {
+              const idx = (a.handSlots || []).findIndex((slot, i) => slot.code === code && !usedIdx.has(i));
+              if (idx >= 0) {
+                usedIdx.add(idx);
+                const hpt = getHandTileTarget({
+                  tileIndex: idx,
+                  closedCount: a.handSlots.length,
+                  isTsumoTile: false,
+                  viewport: state.viewport,
+                });
+                markers.push({
+                  kind: "tile",
+                  primary: mlIsPrimary,
+                  normX: hpt.normX,
+                  normY: hpt.normY,
+                  label: mlIsPrimary ? `${cnMa}用 ${code}` : `ML ${cnMa}用 ${code}`,
+                });
+              }
+            }
+          }
         }
       } catch {}
     }
@@ -243,10 +374,27 @@ function buildHudPayload(state) {
       ? (llmCfg.directApi?.enabled && llmCfg.directApi?.model) || llmCfg.model || "gemini-4-neon"
       : null;
 
+  const curStep = state.wsStatus?.lastStep ?? null;
+  const curShanten = a?.currentShanten?.shanten ?? null;
+  const learningFresh = Boolean(
+    learning &&
+      (!learning.roundLabel || !t?.roundLabel || learning.roundLabel === t.roundLabel) &&
+      (curStep === null || learning.step == null || (curStep >= learning.step && curStep - learning.step <= 4)) &&
+      !(curShanten === 0 && typeof learning.metrics?.shanten === "number" && learning.metrics.shanten > 0)
+  );
+  const freshLearn = learningFresh ? learning : null;
+
   const activeSource =
     state.pendingPlan?.status === "pending"
       ? state.pendingPlan.source || (engine === "mortal" ? "ml" : "agent")
-      : learning?.source || (engine === "mortal" ? "ml" : "agent");
+      : freshLearn?.source || (engine === "mortal" ? "ml" : "agent");
+
+  const planForHead = state.pendingPlan?.status === "pending" ? state.pendingPlan : null;
+  const chiSource = planForHead || (engine === "mortal" ? state.mortalAdvice : null);
+  const chiHeadline =
+    chiSource?.actionType === "chi" && chiSource?.meldShape
+      ? `吃 ${chiSource.meldShape}${chiSource.consumedTiles?.length ? `（用 ${chiSource.consumedTiles.join("")}）` : ""}`
+      : null;
 
   return {
     enabled: true,
@@ -255,13 +403,14 @@ function buildHudPayload(state) {
     source: activeSource,
     model: activeModel,
     headline:
+      chiHeadline ||
       (engine === "mortal" && state.mortalAdvice?.summary) ||
       a?.topAction?.summary ||
       "等待牌局同步...",
-    category: learning?.category || "",
-    why: learning?.why || "",
-    effect: learning?.effect || "",
-    disagreement: Boolean(learning?.disagreement),
+    category: freshLearn?.category || "",
+    why: freshLearn?.why || "",
+    effect: freshLearn?.effect || "",
+    disagreement: Boolean(freshLearn?.disagreement),
     markers,
   };
 }
@@ -291,6 +440,7 @@ function buildPayload(state, store, panel = null) {
       awaitingLlmDecision,
       mortalAvailable: mortal.available,
       mortalModel: mortal.modelName,
+      mortalError: lastMortalError,
       profile: state.profile,
       viewport: state.viewport,
       table: state.table,
@@ -1178,46 +1328,51 @@ async function startPanelServer(initialMatchId, store) {
             }
           );
           wsStatus = state.wsStatus || wsStatus;
-          if (wsStatus?.roundEnded) {
-            clearLlmDeadline(entryRef);
-            entryRef.llmPonderPlan = null;
-            entryRef.pendingWaitingTable = null;
-            entryRef.pendingPostCallDiscard = null;
-            entryRef.lastPonderKey = null;
-            entryRef.turnArrivedAt = 0;
-            entryRef.directLlmInFlightStep = null;
-            entryRef.lastSentBriefStep = null;
-            entryRef.deadlineResolvedSteps.clear();
-          } else if (wsStatus?.isMyTurn) {
-            // Reset per-round step tracking cleanly when a new round begins (step <= 4)
-            if ((wsStatus.lastStep ?? 99) <= 4 && (entryRef.lastSentBriefStep ?? -1) > 4) {
+          if (!wsStatus?.noOp) {
+            if (wsStatus?.roundEnded) {
+              clearLlmDeadline(entryRef);
+              entryRef.llmPonderPlan = null;
+              entryRef.pendingWaitingTable = null;
+              entryRef.pendingPostCallDiscard = null;
+              entryRef.lastPonderKey = null;
+              entryRef.turnArrivedAt = 0;
+              entryRef.directLlmInFlightStep = null;
               entryRef.lastSentBriefStep = null;
               entryRef.deadlineResolvedSteps.clear();
-              for (const w of entryRef.turnWaiters || []) w.afterStep = null;
+            } else if (wsStatus?.isMyTurn) {
+              // Reset per-round step tracking cleanly when a new round begins (step <= 4)
+              if ((wsStatus.lastStep ?? 99) <= 4 && (entryRef.lastSentBriefStep ?? -1) > 4) {
+                entryRef.lastSentBriefStep = null;
+                entryRef.deadlineResolvedSteps.clear();
+                for (const w of entryRef.turnWaiters || []) w.afterStep = null;
+              }
+              clearLlmDeadline(entryRef);
+              entryRef.turnArrivedAt = updateArrivedAt;
             }
-            clearLlmDeadline(entryRef);
-            entryRef.turnArrivedAt = updateArrivedAt;
+            if (body.resetWsTracker) {
+              mortalSyncedMatches.delete(matchId);
+            }
+            state = await syncMortalIfNeeded(matchId, activeStore, { forceReplay: Boolean(body.resetWsTracker) });
+            const autoOrPonder = applyAutoOrPonderIfReady(entryRef);
+            if (autoOrPonder.applied) {
+              state = autoOrPonder.state;
+            }
+            const syncStart = performance.now();
+            broadcastMatch(matchId, activeStore);
+            const canvasSyncMs = Number((performance.now() - syncStart).toFixed(2));
+            if (wsStatus?.isMyTurn) {
+              activeStore.metrics.patchLastTurn(matchId, {
+                canvasSyncMs,
+                updateDoneAt: Date.now(),
+                ...(autoOrPonder.applied ? { llmDecideMs: 0 } : {}),
+              });
+            }
+            if (wsStatus?.isMyTurn && !wsStatus?.roundEnded && !autoOrPonder.applied) {
+              armLlmDeadline(entryRef, wsStatus.lastStep ?? -1);
+              triggerDirectLlmIfConfigured(entryRef);
+            }
+            notifyTurnWaiters(entryRef);
           }
-          state = await syncMortalIfNeeded(matchId, activeStore);
-          const autoOrPonder = applyAutoOrPonderIfReady(entryRef);
-          if (autoOrPonder.applied) {
-            state = autoOrPonder.state;
-          }
-          const syncStart = performance.now();
-          broadcastMatch(matchId, activeStore);
-          const canvasSyncMs = Number((performance.now() - syncStart).toFixed(2));
-          if (wsStatus?.isMyTurn) {
-            activeStore.metrics.patchLastTurn(matchId, {
-              canvasSyncMs,
-              updateDoneAt: Date.now(),
-              ...(autoOrPonder.applied ? { llmDecideMs: 0 } : {}),
-            });
-          }
-          if (wsStatus?.isMyTurn && !wsStatus?.roundEnded && !autoOrPonder.applied) {
-            armLlmDeadline(entryRef, wsStatus.lastStep ?? -1);
-            triggerDirectLlmIfConfigured(entryRef);
-          }
-          notifyTurnWaiters(entryRef);
         } else if (body.requestCurrentPlan) {
           if (state.engine === "mortal") {
             state = await syncMortalIfNeeded(matchId, activeStore, { forceReplay: !mortalSyncedMatches.has(matchId) });
@@ -1268,6 +1423,7 @@ async function startPanelServer(initialMatchId, store) {
           {
             shouldAct: canActNow,
             awaitingLlmDecision,
+            needsResync: Boolean(!wsStatus?.hasRound && !wsStatus?.roundEnded),
             animDelayMs,
             engine: state.engine || "local",
             paused: state.paused,
@@ -1736,13 +1892,16 @@ await joinSession({
         open: async (ctx) => {
           const store = getStore(ctx);
           const matchId = sanitizeMatchId(ctx.input?.matchId || "default");
+          const hadMatchFile = existsSync(store.filePathFor(matchId));
+          const savedPrefs = store._loadPrefs();
           store.load(matchId);
 
-          if (ctx.reason !== "rehydrate" && (ctx.input?.mode || ctx.input?.profile || ctx.input?.engine)) {
+          // Never overwrite an explicit user-saved `suggest` mode when re-opening or starting a new match!
+          if (ctx.reason !== "rehydrate" && !hadMatchFile && (ctx.input?.mode || ctx.input?.profile || ctx.input?.engine)) {
             store.setMode(matchId, {
-              ...(ctx.input?.mode ? { mode: ctx.input.mode } : {}),
-              ...(ctx.input?.profile ? { profile: ctx.input.profile } : {}),
-              ...(ctx.input?.engine ? { engine: ctx.input.engine } : {}),
+              ...(!savedPrefs.mode && ctx.input?.mode ? { mode: ctx.input.mode } : {}),
+              ...(!savedPrefs.profile && ctx.input?.profile ? { profile: ctx.input.profile } : {}),
+              ...(!savedPrefs.engine && ctx.input?.engine ? { engine: ctx.input.engine } : {}),
             });
           }
 

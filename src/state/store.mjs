@@ -321,9 +321,35 @@ export class MatchStore {
       return restored;
     }
 
-    const initial = createInitialMatchState(id);
+    const prefs = this._loadPrefs();
+    const initial = {
+      ...createInitialMatchState(id),
+      ...(prefs.mode && AGENT_MODES.includes(prefs.mode) ? { mode: prefs.mode } : {}),
+      ...(typeof prefs.hudEnabled === "boolean" ? { hudEnabled: prefs.hudEnabled } : {}),
+      ...(prefs.engine && DECISION_ENGINES.includes(prefs.engine) ? { engine: prefs.engine } : {}),
+      ...(prefs.profile && Object.hasOwn(STRATEGY_PROFILES, prefs.profile) ? { profile: prefs.profile } : {}),
+    };
     this.save(initial);
     return initial;
+  }
+
+  _prefsPath() {
+    return join(this.baseDir, "_prefs.json");
+  }
+
+  _loadPrefs() {
+    try {
+      const p = this._prefsPath();
+      if (existsSync(p)) return JSON.parse(readFileSync(p, "utf-8")) || {};
+    } catch {}
+    return {};
+  }
+
+  _savePrefs(patch = {}) {
+    try {
+      const next = { ...this._loadPrefs(), ...patch };
+      writeFileSync(this._prefsPath(), JSON.stringify(next, null, 2), "utf-8");
+    } catch {}
   }
 
   save(state) {
@@ -372,6 +398,12 @@ export class MatchStore {
         state.wsStatus = wsStatus;
         return state;
       }
+      // Non-game WS frames (e.g. emojis/stickers NotifyGameBroadcast, connection notices, chat) produce
+      // decodedActions.length === 0; never wipe mortalAdvice or pendingPlan on a no-op frame!
+      if (decodedActions.length === 0 && !payload?.resetWsTracker && state.table && state.analysis) {
+        state.wsStatus = { ...wsStatus, noOp: true };
+        return state;
+      }
       effectivePayload = { ...wsTable, ...(payload.roundLabel ? { roundLabel: payload.roundLabel } : {}) };
       wsTimingsPatch = {
         visionParseMs: wsParseMs,
@@ -402,11 +434,15 @@ export class MatchStore {
       state.playbook = null;
     }
 
+    const prevRoundLabel = state.table?.roundLabel || null;
     const analysis = cached ?? evaluateTable(table, { profile });
     state.table = table;
     state.analysis = analysis;
     state.mortalAdvice = null;
     state.pendingPlan = null;
+    if (prevRoundLabel && table.roundLabel && prevRoundLabel !== table.roundLabel) {
+      state.latestLearning = null;
+    }
     state.fastPath = lookup?.hit
       ? {
           fastPath: lookup.fastPath,
@@ -568,23 +604,27 @@ export class MatchStore {
   setMode(matchId, { mode, paused, hudEnabled, profile, engine, llmConfig } = {}) {
     const state = { ...this.load(matchId) };
     state.pendingPlan = null;
+    const prefPatch = {};
     if (mode !== undefined) {
       if (!AGENT_MODES.includes(mode)) {
         throw new Error(`无效模式 "${mode}"，可选：${AGENT_MODES.join(", ")}`);
       }
       state.mode = mode;
+      prefPatch.mode = mode;
     }
     if (typeof paused === "boolean") {
       state.paused = paused;
     }
     if (typeof hudEnabled === "boolean") {
       state.hudEnabled = hudEnabled;
+      prefPatch.hudEnabled = hudEnabled;
     }
     if (engine !== undefined) {
       if (!DECISION_ENGINES.includes(engine)) {
         throw new Error(`无效决策引擎 "${engine}"，可选：${DECISION_ENGINES.join(", ")}`);
       }
       state.engine = engine;
+      prefPatch.engine = engine;
     }
     if (llmConfig && typeof llmConfig === "object") {
       state.llmConfig = normalizeLlmConfig(llmConfig, state.llmConfig);
@@ -594,11 +634,15 @@ export class MatchStore {
         throw new Error(`无效策略 "${profile}"`);
       }
       state.profile = profile;
+      prefPatch.profile = profile;
       state.playbook = null;
       state.fastPath = null;
       if (state.table) {
         state.analysis = evaluateTable(state.table, { profile });
       }
+    }
+    if (Object.keys(prefPatch).length > 0) {
+      this._savePrefs(prefPatch);
     }
     return this.save(state);
   }
@@ -611,6 +655,9 @@ export class MatchStore {
           step: state.wsStatus?.lastStep ?? null,
           actionType: action.actionType,
           tile: action.tile,
+          ...(action.chosenCombo ? { chosenCombo: action.chosenCombo } : {}),
+          ...(action.consumedTiles ? { consumedTiles: action.consumedTiles } : {}),
+          ...(action.meldShape ? { meldShape: action.meldShape } : {}),
           tileIndex: action.tileIndex,
           isTsumoTile: Boolean(action.isTsumoTile),
           summary: action.summary,
@@ -782,6 +829,8 @@ export class MatchStore {
         type: state.pendingPlan.actionType,
         tile: state.pendingPlan.tile || null,
         isTsumoTile: Boolean(isTsumoTile),
+        ...(state.pendingPlan.meldShape ? { meldShape: state.pendingPlan.meldShape } : {}),
+        ...(state.pendingPlan.chosenCombo ? { chosenCombo: state.pendingPlan.chosenCombo } : {}),
       },
       ...expl,
     });

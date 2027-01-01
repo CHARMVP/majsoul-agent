@@ -201,9 +201,9 @@
           </div>
           <div class="row between">
             <div class="row">
-              <button id="modeAuto" class="btn emerald">Agent</button>
+              <button id="modeAuto" class="btn">Agent</button>
               <button id="modeSuggest" class="btn">仅建议</button>
-              <button id="hudBtn" class="btn active">HUD 开</button>
+              <button id="hudBtn" class="btn">HUD 开</button>
             </div>
             <div class="row">
               <button id="resyncBtn" class="btn" title="立即重放本局帧恢复同步">同步</button>
@@ -422,8 +422,13 @@
         $("posturePill").className = "pill " + (a.posture === "fold" ? "rose" : a.posture === "cautious" ? "" : "emerald");
         $("roundPill").textContent = `${t.roundLabel || ""} · 余${t.remainingTiles}`;
         const plan = st.pendingPlan?.status === "pending" ? st.pendingPlan : null;
+        const planDesc = plan
+          ? plan.actionType === "chi" && plan.meldShape
+            ? `吃 ${plan.meldShape}${plan.consumedTiles?.length ? ` (用${plan.consumedTiles.join("")})` : ""}`
+            : `${ACT_CN[plan.actionType] || plan.actionType} ${plan.tile || ""}`
+          : "";
         $("heroSummary").textContent = plan
-          ? `[${modelName}] ${ACT_CN[plan.actionType] || plan.actionType} ${plan.tile || ""}`
+          ? `[${modelName}] ${planDesc}`
           : st.awaitingLlmDecision
             ? `[${modelName}] 思考中...`
             : a.topAction?.summary || "等待本巡行动...";
@@ -493,7 +498,7 @@
             .map(
               (e) =>
                 `<div class="j-item${e.disagreement ? " diff" : ""}">` +
-                `<div class="row between"><span><strong>#${e.turn} ${esc(ACT_CN[e.action?.type] || e.action?.type || "")} ${esc(e.action?.tile || "")}</strong>` +
+                `<div class="row between"><span><strong>#${e.turn} ${esc(ACT_CN[e.action?.type] || e.action?.type || "")} ${esc(e.action?.meldShape || e.action?.tile || "")}</strong>` +
                 (e.source && SRC_TAG[e.source] ? ` <span class="pill" style="margin-left:3px;">${esc(SRC_TAG[e.source])}</span>` : "") +
                 `</span><span class="sub mono">${esc(e.roundLabel || "")}${e.disagreement ? " ⚡" : ""}</span></div>` +
                 (e.why ? `<div style="margin-top:2px;color:#cbd5e1;">💡 ${esc(e.why)}</div>` : "") +

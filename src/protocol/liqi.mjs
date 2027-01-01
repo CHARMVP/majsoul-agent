@@ -551,11 +551,26 @@ export class LiqiTableTracker {
     const { actionName, data } = ev;
 
     if (actionName === "ActionNewRound") {
+      const nextChang = data.chang ?? 0;
+      const nextJu = data.ju ?? 0;
+      const nextBen = data.ben ?? 0;
+      // Detect starting a brand-new match (e.g. 南4 -> 东1, or round counter moving backwards / fresh 东1 0本场)
+      const isNewMatch =
+        this.hasRound &&
+        (nextChang < this.chang ||
+          (nextChang === this.chang && nextJu < this.ju) ||
+          (nextChang === 0 && nextJu === 0 && nextBen === 0 && (this.roundEnded || this.discards.some((d) => d.length > 0))));
+      if (isNewMatch) {
+        this.selfSeat = null;
+        this._mjaiStartedSeat = null;
+        this._mjaiRoundHistory = [];
+      }
+
       this.hasRound = true;
       this.roundEnded = false;
-      this.chang = data.chang ?? 0;
-      this.ju = data.ju ?? 0;
-      this.ben = data.ben ?? 0;
+      this.chang = nextChang;
+      this.ju = nextJu;
+      this.ben = nextBen;
       this.liqibang = data.liqibang ?? 0;
       this.remainingTiles = data.leftTileCount ?? 69;
       this.scores = [...(data.scores || [25000, 25000, 25000, 25000])];
@@ -572,16 +587,21 @@ export class LiqiTableTracker {
       let dealerTsumo = null;
       if (startTiles.length === 14) {
         this.selfSeat = this.ju;
-        dealerTsumo = startTiles.pop();
+        // Majsoul auto-sorts all 14 dealer starting tiles together left-to-right!
+        // Sorting BEFORE popping slot 13 guarantees exact 1:1 visual slot alignment (e.g. 3z at idx 12, 5z at idx 13).
+        const sorted14 = sortTileCodes(startTiles);
+        dealerTsumo = sorted14.pop();
         this.tsumo = dealerTsumo;
-        this.hand = sortTileCodes(startTiles);
+        this.hand = sorted14;
         this.isMyTurn = true;
         this.availableActions = mapOpsToAvailableActions(data.operation);
+        this.callCombinations = mapOpsToCallCombinations(data.operation);
       } else {
         this.hand = sortTileCodes(startTiles);
         this.tsumo = null;
         this.isMyTurn = false;
         this.availableActions = [];
+        this.callCombinations = {};
         if (data.operation && data.operation.seat >= 0) {
           this.selfSeat = data.operation.seat;
         }
@@ -668,6 +688,7 @@ export class LiqiTableTracker {
           this.lastDiscard = null;
           this.isMyTurn = false;
           this.availableActions = [];
+          this.callCombinations = {};
         } else if (data.operation && data.operation.ops.length > 0) {
           if (data.operation.seat >= 0) {
             this.selfSeat = data.operation.seat;
@@ -726,8 +747,10 @@ export class LiqiTableTracker {
           this.lastDiscard = null;
           this.isMyTurn = data.type !== 2;
           this.availableActions = mapOpsToAvailableActions(data.operation);
+          this.callCombinations = mapOpsToCallCombinations(data.operation);
         } else {
           this.availableActions = [];
+          this.callCombinations = {};
           this.isMyTurn = false;
         }
       }
@@ -796,9 +819,11 @@ export class LiqiTableTracker {
         if (this.selfSeat !== null && seat !== this.selfSeat && data.operation?.ops?.length) {
           this.lastDiscard = tile;
           this.availableActions = mapOpsToAvailableActions(data.operation);
+          this.callCombinations = mapOpsToCallCombinations(data.operation);
           this.isMyTurn = this.availableActions.length > 0;
         } else {
           this.availableActions = [];
+          this.callCombinations = {};
           this.isMyTurn = false;
         }
       }
@@ -810,6 +835,7 @@ export class LiqiTableTracker {
       this.roundEnded = true;
       this.isMyTurn = false;
       this.availableActions = [];
+      this.callCombinations = {};
     }
   }
 

@@ -1864,7 +1864,7 @@ test("Web auto-loop protects 2-step Riichi from cancel-toggle retries and recove
   // Must parse cleanly as valid JS
   assert.doesNotThrow(() => new Function(script));
   // 1) Riichi / multi-combo Chi-Pon-Kan use longer inter-step delay and retry ONLY step 2 on odd retry to avoid tapping [取消]
-  assert.match(script, /actionType === "riichi" \? 650 :/);
+  assert.match(script, /\["riichi", "chi", "pon", "kan"\]\.includes\(actionType\) \? 650 : 420/);
   assert.match(script, /isTwoStepPopup &&[\s\S]*loop\.retriesForStep % 2 === 1[\s\S]*\[loop\.lastActedSteps\[1\]\]/);
   // 2) Heartbeat polling + unpause / suggest->auto / planChanged re-arm prevents silent turn freezes
   assert.match(script, /const heartbeatPoll =/);
@@ -2227,11 +2227,173 @@ test("Speed & review fixes: no false chi disagreement, live LLM fast-tsumogiri w
   const chiPlan = buildActionPlan({ actionType: "chi", tableState: multiChiTable });
   assert.equal(chiPlan.steps.length, 2);
   assert.match(chiPlan.steps[1].description, /0p\|6p/);
-  // Single-combination Chi keeps 1 step (no picker popup)
+  assert.equal(chiPlan.meldShape, "067p");
+  assert.deepEqual(chiPlan.consumedTiles, ["0p", "6p"]);
+  assert.equal(chiPlan.steps[1].comboLabel, "0p6p→067p");
+
+  // 10) Shanten/ukeire-optimal Chi combo selection: even when worse combo `5p|6p` is listed FIRST,
+  //     planner MUST pick `3p|5p` (1-shanten, preserves 567p!) over `5p|6p` (2-shanten)!
+  const optChiTable = {
+    roundLabel: "东4局 0本场",
+    roundWind: "E",
+    seatWind: "S",
+    remainingTiles: 12,
+    doraIndicators: ["2m"],
+    hand: ["3m", "4m", "5m", "8m", "9m", "3p", "5p", "5p", "6p", "7p", "7p", "9p", "1z"],
+    tsumo: null,
+    lastDiscard: "4p",
+    riichiPlayers: [],
+    availableActions: ["chi", "skip"],
+    callCombinations: { chi: ["5p|6p", "3p|5p"] },
+    discards: { self: [], right: [], across: [], left: ["4p"] },
+    melds: { self: [], right: [], across: [], left: [] },
+  };
+  const optChiPlan = buildActionPlan({ actionType: "chi", tableState: optChiTable });
+  assert.equal(optChiPlan.steps.length, 2);
+  assert.equal(optChiPlan.meldShape, "345p");
+  assert.deepEqual(optChiPlan.consumedTiles, ["3p", "5p"]);
+  assert.equal(optChiPlan.steps[0].meldShape, "345p");
+  assert.equal(optChiPlan.steps[1].comboLabel, "3p5p→345p");
+  assert.ok(optChiPlan.steps[1].normX > 0.5, "index 1 card must be on the right side");
+  // Single-combination Chi keeps 1 step AND still annotates meldShape + consumedTiles!
   const singleChiPlan = buildActionPlan({
     actionType: "chi",
     tableState: { ...multiChiTable, hand: ["4m", "5m", "6m", "5p", "6p", "7p", "7p", "1s", "2s", "4s", "6s", "7s", "8s"], callCombinations: { chi: ["5p|6p"] } },
   });
   assert.equal(singleChiPlan.steps.length, 1);
+  assert.equal(singleChiPlan.meldShape, "567p");
+  assert.deepEqual(singleChiPlan.consumedTiles, ["5p", "6p"]);
+
+  // 11) Dealer 14-tile ActionNewRound MUST sort all 14 tiles before splitting slot 13 so 3z sits at idx 12 & 5z at idx 13!
+  const dealerTracker = new LiqiTableTracker();
+  dealerTracker.applyAction({
+    step: 0,
+    actionName: "ActionNewRound",
+    data: {
+      chang: 0, ju: 3, ben: 0, liqibang: 0, leftTileCount: 69,
+      scores: [25000, 25000, 25000, 25000], doras: ["1m"],
+      // Raw dealt order has 5z before 3z at the 14th position (exact copilot-east-5 #3 bug!)
+      tiles: ["1m", "5m", "6m", "7m", "3p", "5p", "5p", "6p", "9p", "1s", "1s", "2s", "5z", "3z"],
+    },
+  });
+  const dealerPayload = dealerTracker.toTablePayload();
+  assert.equal(dealerPayload.hand[12], "3z");
+  assert.equal(dealerPayload.tsumo, "5z");
+
+  // 12) User's explicit `suggest` mode preference persists across new matches & reloads (never flips back to auto!)
+  const pDir = mkdtempSync(join(tmpdir(), "majsoul-prefs-"));
+  const pStore1 = new MatchStore(pDir);
+  pStore1.setMode("m1", { mode: "suggest", engine: "llm" });
+  const pStore2 = new MatchStore(pDir);
+  const nextMatch = pStore2.load("m2-brand-new");
+  assert.equal(nextMatch.mode, "suggest");
+  assert.equal(nextMatch.engine, "llm");
+  rmSync(pDir, { recursive: true, force: true });
+
+  // 13) Cross-match transition (南4 seat=3 -> new match 东1 seat=1) MUST reset selfSeat & keep Mortal v4 alive!
+  const crossTracker = new LiqiTableTracker();
+  const h1 = ["1m", "2m", "3m", "5m", "6p", "9p", "3s", "4s", "6s", "1z", "2z", "6z", "7z"];
+  // Match 1: 南4局 (chang=1, ju=3), selfSeat=3 (dealer, 14 tiles)
+  crossTracker.applyAction({
+    step: 0,
+    actionName: "ActionNewRound",
+    data: { chang: 1, ju: 3, ben: 0, liqibang: 0, leftTileCount: 69, scores: [25000, 25000, 25000, 25000], doras: ["9p"], tiles: [...h1, "0m"] },
+  });
+  crossTracker.applyAction({ step: 1, actionName: "ActionHule", data: { ended: true } });
+  const m1Events = crossTracker.drainMjaiEvents();
+  // Match 2: brand-new 东1局 (chang=0, ju=0), non-dealer 13 tiles, actual seat=1!
+  crossTracker.applyAction({
+    step: 0,
+    actionName: "ActionNewRound",
+    data: { chang: 0, ju: 0, ben: 0, liqibang: 0, leftTileCount: 69, scores: [25000, 25000, 25000, 25000], doras: ["9p"], tiles: h1 },
+  });
+  assert.equal(crossTracker.selfSeat, null);
+  crossTracker.applyAction({ step: 1, actionName: "ActionDiscardTile", data: { seat: 0, tile: "4z", isLiqi: false, moqie: false } });
+  crossTracker.applyAction({ step: 2, actionName: "ActionDealTile", data: { seat: 1, tile: "0m", leftTileCount: 68 } });
+  assert.equal(crossTracker.selfSeat, 1);
+  const m2Events = crossTracker.drainMjaiEvents();
+  assert.equal(m2Events[0].type, "start_game");
+  assert.equal(m2Events[0].id, 1);
+
+  const mcCross = new MortalClient();
+  if (mcCross.availability().available) {
+    try {
+      const m1Tbl = { roundLabel: "南4局", roundWind: "S", seatWind: "E", remainingTiles: 69, doraIndicators: ["9p"], hand: h1, tsumo: "0m", discards: { self: [], right: [], across: [], left: [] }, melds: { self: [], right: [], across: [], left: [] }, riichiPlayers: [], availableActions: [] };
+      await mcCross.react("cross-m", { playerId: 3, events: m1Events, table: m1Tbl });
+      const rCross = await mcCross.react("cross-m", { playerId: 1, events: m2Events, table: crossTracker.toTablePayload() });
+      assert.ok(rCross.action && rCross.action.actionType === "discard");
+    } finally {
+      mcCross.close();
+    }
+  }
+
+  // 14) Mortal Chi reaction preserves exact consumed tiles, meldShape, and order-insensitive combo selection!
+  const mlChiTable = {
+    hand: ["1m", "2m", "3m", "3p", "0p", "5p", "6p", "7s", "8s", "9s", "1z", "1z", "2z"],
+    tsumo: null,
+    lastDiscard: "4p",
+    availableActions: ["chi", "skip"],
+    callCombinations: { chi: ["3p|5p", "3p|0p", "5p|6p"] },
+    melds: { self: [], right: [], across: [], left: [] },
+  };
+  const mlChi = mapMjaiReactionToAction(
+    { type: "chi", actor: 0, target: 3, pai: "4p", consumed: ["5pr", "3p"], meta: { q_values: [1.42] } },
+    null,
+    mlChiTable
+  );
+  assert.equal(mlChi.actionType, "chi");
+  assert.equal(mlChi.meldShape, "340p");
+  assert.deepEqual(mlChi.consumedTiles, ["0p", "3p"]);
+  assert.equal(mlChi.chosenCombo, "0p|3p");
+  assert.ok(mlChi.summary.includes("吃 340p"));
+  const mlChiPlan = buildActionPlan({
+    actionType: mlChi.actionType,
+    tile: mlChi.tile,
+    tableState: mlChiTable,
+  });
+  assert.equal(mlChiPlan.chosenCombo, "3p|0p");
+  assert.equal(mlChiPlan.meldShape, "340p");
+  assert.equal(mlChiPlan.steps.length, 2);
+  assert.ok(mlChiPlan.steps[1].comboLabel.includes("3p0p→340p"));
+
+  // 15) Non-game WS frames (e.g. emoji/sticker NotifyGameBroadcast) MUST NOT wipe mortalAdvice or pendingPlan!
+  const emojiDir = mkdtempSync(join(tmpdir(), "majsoul-emoji-"));
+  const emojiStore = new MatchStore(emojiDir);
+  emojiStore.setMode("emoji-m", { engine: "llm", mode: "suggest" });
+  emojiStore.updateTable("emoji-m", {
+    roundLabel: "东3局 0本场",
+    roundWind: "E",
+    seatWind: "N",
+    remainingTiles: 60,
+    doraIndicators: ["6s"],
+    hand: ["1m", "2m", "5m", "6m", "6m", "3p", "6p", "7p", "9p", "9s", "1z", "5z", "7z"],
+    tsumo: "2z",
+    availableActions: [],
+  });
+  emojiStore.applyMortalDecision("emoji-m", {
+    action: { actionType: "discard", tile: "9p", tileIndex: 8, isTsumoTile: false, summary: "切9p" },
+    plan: null,
+    evalMs: 12,
+  });
+  emojiStore.planAction("emoji-m", { actionType: "discard", tile: "9p", tileIndex: 8, isTsumoTile: false, why: "孤张" });
+  // Simulate an already-synced tracker receiving a non-action NotifyGameBroadcast (emoji) frame
+  const emojiTracker = emojiStore.getWsTracker("emoji-m");
+  emojiTracker.hasRound = true;
+  emojiTracker.hand = ["1m", "2m", "5m", "6m", "6m", "3p", "6p", "7p", "9p", "9s", "1z", "5z", "7z"];
+  emojiTracker.tsumo = "2z";
+  emojiTracker.isMyTurn = true;
+  const fakeEmojiFrame = Buffer.from([0x01, 0x0a, 0x16, ...Buffer.from(".lq.NotifyGameBroadcast")]).toString("base64");
+  const afterEmoji = emojiStore.updateTable("emoji-m", { wsFrames: [fakeEmojiFrame] });
+  assert.equal(afterEmoji.wsStatus?.noOp, true);
+  assert.equal(afterEmoji.mortalAdvice?.tile, "9p");
+  assert.equal(afterEmoji.pendingPlan?.tile, "9p");
+  rmSync(emojiDir, { recursive: true, force: true });
+
+  // 16) expandTurnInput accepts both `{ act: "d", tile: "9p" }` and colon shorthand `{ act: "discard:9p" }` / `{ act: "pass" }`
+  const expColon = expandTurnInput({ act: "discard:9p" });
+  assert.equal(expColon.actionType, "discard");
+  assert.equal(expColon.tile, "9p");
+  const expPass = expandTurnInput({ act: "pass" });
+  assert.equal(expPass.actionType, "skip");
 });
 

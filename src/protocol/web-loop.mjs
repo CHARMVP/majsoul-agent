@@ -297,7 +297,7 @@ export function buildBrowserAutoLoopScript({
 
     async executeSteps(steps, actionType = null) {
       const startedAt = Date.now();
-      const interStepMs = actionType === "riichi" ? 650 : ["chi", "pon", "kan"].includes(actionType) ? 580 : 420;
+      const interStepMs = ["riichi", "chi", "pon", "kan"].includes(actionType) ? 650 : 420;
       for (let i = 0; i < steps.length; i++) {
         const s = steps[i];
         const isTileSwipe =
@@ -401,6 +401,12 @@ export function buildBrowserAutoLoopScript({
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
         if (window.__msHud) window.__msHud.render(data.hud);
+        if (data.needsResync && window.__msWs && typeof window.__msWs.getHistory === "function" && window.__msWs.getHistory().length > 0 && Date.now() - (loop.lastAutoResyncAt || 0) >= 3000) {
+          loop.lastAutoResyncAt = Date.now();
+          loop.busy = false;
+          await loop.resync();
+          return;
+        }
         loop.awaitingLlm = Boolean(data.awaitingLlmDecision);
 
         // If user just unpaused or switched suggest -> auto, allow re-executing the current turn!

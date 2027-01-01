@@ -12,7 +12,120 @@ import {
   getHandTileTarget,
 } from "./layout.mjs";
 import { parseSingleTile, readHand, tileCodeToMeta, tilesToCounts } from "../mahjong/tiles.mjs";
-import { calculateShanten, riichiAvailable } from "../mahjong/shanten.mjs";
+import { calculateShanten, calculateUkeire, riichiAvailable } from "../mahjong/shanten.mjs";
+
+/**
+ * Formats a meld's tile codes into a compact shape like `345p` or `340p`.
+ */
+export function formatMeldShape(codes) {
+  try {
+    const parsed = (codes || []).map((c) => parseSingleTile(c)).sort((a, b) => a.id - b.id);
+    if (parsed.length === 0) return null;
+    const suit = parsed[0].code.slice(-1);
+    if (parsed.every((p) => p.code.slice(-1) === suit)) {
+      return `${parsed.map((p) => p.code.slice(0, -1)).join("")}${suit}`;
+    }
+    return parsed.map((p) => p.code).join("");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Evaluates every candidate Chi / Pon combination (`["3p|5p", "5p|6p"]`) by simulating
+ * the post-call hand + best post-call discard and picking the combo with lowest shanten,
+ * highest ukeire, and Akadora (red 5) lock-in tie-break.
+ */
+export function selectBestCallCombination({
+  combos = [],
+  closedTiles = [],
+  meldsCount = 0,
+  preferredCombo = null,
+} = {}) {
+  if (!Array.isArray(combos) || combos.length === 0) return { index: 0, combo: null };
+  if (combos.length === 1) return { index: 0, combo: combos[0] };
+
+  if (preferredCombo) {
+    const normTokens = (s) =>
+      String(s || "")
+        .split("|")
+        .map((p) => p.replace(/[^0-9mpsz]/gi, "").toLowerCase())
+        .filter(Boolean)
+        .sort()
+        .join("|");
+    const normPref = normTokens(preferredCombo);
+    const normFlat = String(preferredCombo).replace(/[^0-9mpsz]/gi, "").toLowerCase();
+    const exact = combos.findIndex(
+      (c) =>
+        normTokens(c) === normPref ||
+        String(c).replace(/[^0-9mpsz]/gi, "").toLowerCase() === normFlat
+    );
+    if (exact >= 0) return { index: exact, combo: combos[exact] };
+  }
+
+  let bestIdx = 0;
+  let bestKey = null;
+
+  for (let i = 0; i < combos.length; i++) {
+    const comboStr = String(combos[i] || "");
+    const parts = comboStr
+      .split("|")
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const remaining = closedTiles.map((t) => ({ ...t }));
+    let valid = true;
+    for (const p of parts) {
+      let code;
+      try {
+        code = parseSingleTile(p).code;
+      } catch {
+        valid = false;
+        break;
+      }
+      const rmIdx = remaining.findIndex((t) => t.code === code);
+      if (rmIdx < 0) {
+        valid = false;
+        break;
+      }
+      remaining.splice(rmIdx, 1);
+    }
+    if (!valid || remaining.length === 0) continue;
+
+    // Try every possible post-call discard from the remaining tiles to measure true post-call strength
+    let minSh = 99;
+    let maxUke = -1;
+    const triedCodes = new Set();
+    const baseCounts = tilesToCounts(remaining);
+    for (const disc of remaining) {
+      if (triedCodes.has(disc.code)) continue;
+      triedCodes.add(disc.code);
+      baseCounts[disc.id]--;
+      const shRes = calculateShanten(baseCounts, meldsCount + 1);
+      if (shRes.shanten < minSh) {
+        minSh = shRes.shanten;
+        maxUke = calculateUkeire(baseCounts, baseCounts, meldsCount + 1).totalRemaining;
+      } else if (shRes.shanten === minSh) {
+        const uke = calculateUkeire(baseCounts, baseCounts, meldsCount + 1).totalRemaining;
+        if (uke > maxUke) maxUke = uke;
+      }
+      baseCounts[disc.id]++;
+    }
+
+    const usesRed = parts.some((p) => /^0[mps]$/i.test(p)) ? 1 : 0;
+    const key = [-minSh, maxUke, usesRed];
+    if (
+      !bestKey ||
+      key[0] > bestKey[0] ||
+      (key[0] === bestKey[0] && key[1] > bestKey[1]) ||
+      (key[0] === bestKey[0] && key[1] === bestKey[1] && key[2] > bestKey[2])
+    ) {
+      bestKey = key;
+      bestIdx = i;
+    }
+  }
+
+  return { index: bestIdx, combo: combos[bestIdx] };
+}
 
 /**
  * Builds an executable Computer Use action plan for the given Mahjong decision.
@@ -150,6 +263,10 @@ export function buildActionPlan({
     return { index, tsumo };
   };
 
+  let chosenCombo = null;
+  let consumedTiles = null;
+  let meldShape = null;
+
   if (normalizedType === "discard") {
     const { index, tsumo } = resolveTileIndex();
     const target = getHandTileTarget({
@@ -198,10 +315,10 @@ export function buildActionPlan({
         ? tableState.callCombinations[normalizedType].filter(Boolean)
         : [];
       // Fallback inference from hand + lastDiscard when callCombinations wasn't supplied
-      if (combos.length === 0 && normalizedType === "chi" && tableState.lastDiscard) {
+      if (combos.length === 0 && tableState.lastDiscard) {
         try {
           const target = parseSingleTile(tableState.lastDiscard);
-          if (target.id < 27) {
+          if (normalizedType === "chi" && target.id < 27) {
             const suit = target.code[1];
             const r = (target.id % 9) + 1;
             const codesOf = (num) => {
@@ -211,34 +328,61 @@ export function buildActionPlan({
               if (closedTiles.some((t) => t.code === `${num}${suit}`)) found.push(`${num}${suit}`);
               return found;
             };
-            const pairs = [
+            for (const [a, b] of [
               [r - 2, r - 1],
               [r - 1, r + 1],
               [r + 1, r + 2],
-            ];
-            for (const [a, b] of pairs) {
+            ]) {
               for (const ca of codesOf(a)) {
                 for (const cb of codesOf(b)) {
                   combos.push(`${ca}|${cb}`);
                 }
               }
             }
+          } else if (normalizedType === "pon" && target.id < 27 && (target.id % 9) === 4) {
+            const suit = target.code[1];
+            const redCnt = closedTiles.filter((t) => t.code === `0${suit}`).length;
+            const normCnt = closedTiles.filter((t) => t.code === `5${suit}`).length;
+            if (redCnt >= 1 && normCnt >= 2) {
+              combos = [`0${suit}|5${suit}`, `5${suit}|5${suit}`];
+            }
           }
         } catch {}
       }
-      if (combos.length >= 2) {
-        // Prefer combination containing a red five (`0m`/`0p`/`0s`) to lock in Akadora; else first option
-        const redIdx = combos.findIndex((c) => /0[mps]/i.test(c));
-        const chosenIdx = redIdx >= 0 ? redIdx : 0;
-        const card = getCallChoiceTarget({
-          comboCount: combos.length,
-          comboIndex: chosenIdx,
-          viewport,
-          layoutOverrides,
+      if (combos.length >= 1) {
+        const picked = selectBestCallCombination({
+          combos,
+          closedTiles,
+          meldsCount: tableState.melds?.self?.length || 0,
+          preferredCombo: typeof tile === "string" && tile.includes("|") ? tile : null,
         });
-        steps.push(
-          makeButtonStep(card, `选择【${normalizedType.toUpperCase()}】组合 (${combos[chosenIdx]})`, 350)
-        );
+        chosenCombo = picked.combo || null;
+        consumedTiles = chosenCombo
+          ? chosenCombo
+              .split("|")
+              .map((c) => c.trim())
+              .filter(Boolean)
+          : null;
+        if (consumedTiles && consumedTiles.length > 0 && tableState.lastDiscard) {
+          meldShape = formatMeldShape([...consumedTiles, tableState.lastDiscard]);
+        }
+        if (meldShape && steps[0]) {
+          steps[0].meldShape = meldShape;
+          steps[0].description = `点击【${normalizedType === "chi" ? "吃" : normalizedType === "pon" ? "碰" : normalizedType.toUpperCase()}】${meldShape}（用 ${(consumedTiles || []).join("")}）`;
+        }
+        if (combos.length >= 2) {
+          const card = getCallChoiceTarget({
+            comboCount: combos.length,
+            comboIndex: picked.index,
+            viewport,
+            layoutOverrides,
+          });
+          const compactCombo = String(picked.combo || "").replace(/\|/g, "");
+          steps.push({
+            ...makeButtonStep(card, `选择【${normalizedType.toUpperCase()}】组合 (${picked.combo}${meldShape ? ` → ${meldShape}` : ""})`, 350),
+            comboLabel: meldShape ? `${compactCombo}→${meldShape}` : compactCombo,
+          });
+        }
       }
     }
   } else {
@@ -249,6 +393,9 @@ export function buildActionPlan({
     id: `plan-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     actionType: normalizedType,
     tile: tile || null,
+    ...(chosenCombo ? { chosenCombo } : {}),
+    ...(consumedTiles ? { consumedTiles } : {}),
+    ...(meldShape ? { meldShape } : {}),
     createdAt: new Date().toISOString(),
     status: "pending", // pending | confirmed | executed | cancelled
     viewport: {
