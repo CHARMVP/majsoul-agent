@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>雀魂 AI 桌面控制台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <span id="statusDot" class="brand-dot"></span>
+          <span>雀魂 AI 助手</span>
+          <span id="engineBadge" class="pill sky">Mortal v4</span>
+        </div>
+        <div style="display:flex;gap:4px;align-items:center;">
+          <button id="pauseBtn" class="btn danger" title="快捷键 F8">紧急暂停</button>
+          <button id="hudBtn" class="btn active">HUD 开</button>
+          <button id="collapseBtn" class="btn" style="display:none;" title="折叠面板 (F2)">◧</button>
+        </div>
+      </div>
+
+      <div class="topbar-row">
+        <div style="display:flex;gap:4px;">
+          <button id="modeAuto" class="btn emerald" title="自动出牌（Agent 全自动托管）">Agent</button>
+          <button id="modeSuggest" class="btn" title="排位安全：仅建议 + HUD，手动点牌">仅建议</button>
+        </div>
+        <select id="engineSelect" title="决策引擎">
+          <option value="llm" selected>Agent 模式</option>
+          <option value="mortal">Mortal v4</option>
+        </select>
+      </div>
+
+      <div id="electronBar" class="topbar-row" style="display:none;">
+        <select id="regionSelect" title="雀魂服务器">
+          <option value="https://game.maj-soul.com/1/">国际中文服 (maj-soul.com)</option>
+          <option value="https://game.mahjongsoul.com/">日服 (mahjongsoul.com)</option>
+          <option value="https://mahjongsoul.game.yo-star.com/">国际英文服 (yo-star)</option>
+        </select>
+        <div style="display:flex;gap:4px;">
+          <button id="resyncGameBtn" class="btn" title="局中即时重放当前牌局并恢复同步">重新同步</button>
+          <button id="reloadGameBtn" class="btn" title="刷新游戏页面并自动重连恢复当前局">刷新游戏</button>
+          <button id="newMatchBtn" class="btn" title="开启新复盘记录并同步当前牌桌">新对局</button>
+        </div>
+      </div>
+
+      <div class="sub" id="statusLine">连接本地引擎中...</div>
+    </header>
+
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="live">🎯 实时对局</button>
+      <button class="tab-btn" data-tab="review">📚 复盘库 <span id="journalCountPill" class="pill">0</span></button>
+      <button class="tab-btn" data-tab="telemetry">⏱ 耗时监控</button>
+    </nav>
+
+    <main class="tab-body">
+      <!-- TAB 1: LIVE -->
+      <section id="tab-live" class="tab-pane active">
+        <!-- Agent Mode Config Card (v1 minimalist: 1-row model bar + collapsible API settings) -->
+        <div id="agentDrawer" class="agent-drawer" style="display:none;">
+          <div class="topbar-row">
+            <strong style="font-size:12px;">🤖 Agent 模型</strong>
+            <span id="directStatusPill" class="pill amber">待配置连接</span>
+          </div>
+          <div class="field-grid">
+            <div class="field">
+              <label>模型名</label>
+              <div style="display:flex;gap:4px;">
+                <select id="directModel" style="flex:1;min-width:0;">
+                  <option value="gpt-6-sol">gpt-6-sol</option>
+                  <option value="gpt-5.6-sol-fast">gpt-5.6-sol-fast</option>
+                  <option value="gpt-6.1-sol">gpt-6.1-sol</option>
+                  <option value="gemini-4-neon">gemini-4-neon</option>
+                  <option value="mai-code-2-flash">mai-code-2-flash</option>
+                  <option value="__custom__">✏ 自定义模型名...</option>
+                </select>
+                <button id="probeApiBtn" class="btn" title="从 Base URL 刷新可用模型列表">刷新</button>
+              </div>
+              <input id="directModelCustom" type="text" placeholder="输入自定义模型名后回车" style="display:none;margin-top:4px;" />
+            </div>
+            <div class="field">
+              <label>推理强度</label>
+              <select id="llmEffortSelect">
+                <option value="none">none（无思考极速）</option>
+                <option value="low" selected>low（推荐）</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="preload-bar">
+            <div id="preloadChips" class="preload-chips"></div>
+            <button id="preloadNowBtn" class="btn" title="立即重新读取 Skill 文件并预热当前模型">⚡ 预热</button>
+          </div>
+
+          <details id="apiConnDetails" class="conn-details" open>
+            <summary>⚙ 接口连接与 Skill 预加载配置</summary>
+            <div class="field-grid" style="margin-top:7px;">
+              <div class="field">
+                <label>打法风格</label>
+                <select id="llmPlaystyleSelect">
+                  <option value="balanced" selected>均衡实战（默认）</option>
+                  <option value="big-hand">高打点路线</option>
+                  <option value="max-score">激进进攻</option>
+                  <option value="defensive">铁壁防守</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>超时兜底</label>
+                <select id="llmMaxWaitSelect" title="Agent 思考超时后由备用方案接管">
+                  <option value="5500">5.5s 兜底</option>
+                  <option value="8000" selected>8.0s 兜底（默认）</option>
+                  <option value="12000">12.0s 兜底</option>
+                  <option value="0">不限（关闭）</option>
+                </select>
+              </div>
+              <div class="field field-full">
+                <label>预加载 Skill（自动扫描 .github/skills/）</label>
+                <div id="skillCheckList" class="skill-check-list"></div>
+              </div>
+              <div class="field field-full">
+                <label>自定义补充规则（可选，切换模型时一并预加载）</label>
+                <input id="llmCustomRules" type="text" placeholder="例如：东场领先时早兜牌防守；绝不碰无役宝牌" />
+              </div>
+              <div class="field">
+                <label>接口协议</label>
+                <select id="directProvider">
+                  <option value="openai" selected>OpenAI 兼容 / 本地代理</option>
+                  <option value="gemini">Google Gemini 原生</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Base URL</label>
+                <input id="directBaseUrl" type="text" placeholder="https://api.openai.com/v1" />
+              </div>
+              <div class="field field-full">
+                <label>API Key（仅驻留内存，不写磁盘）</label>
+                <input id="directApiKey" type="password" placeholder="粘贴 API Key（本地 Ollama 可留空）" autocomplete="off" />
+              </div>
+            </div>
+            <div class="topbar-row" style="margin-top:7px;justify-content:flex-end;">
+              <button id="saveAgentBtn" class="btn active">保存并预加载</button>
+            </div>
+          </details>
+          <div id="directProbeMsg" class="sub" style="display:none;"></div>
+        </div>
+
+        <!-- Hero Tactical Card -->
+        <div id="heroCard" class="hero">
+          <div class="hero-top">
+            <div id="heroTileBox"></div>
+            <div style="flex:1;min-width:0;">
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:3px;">
+                <span id="posturePill" class="pill">待机</span>
+                <span id="catPill" class="pill sky" style="display:none;"></span>
+                <span id="roundPill" class="sub mono"></span>
+              </div>
+              <div id="heroSummary" class="hero-summary">等待同步雀魂牌局...</div>
+              <div id="heroMeta" class="sub" style="margin-top:2px;">打开左侧雀魂开局后，WebSocket 自动零延迟同步。</div>
+            </div>
+          </div>
+          <div id="learnGrid" class="learn-grid" style="display:none;">
+            <div class="learn-box">
+              <div class="learn-label">💡 为什么这样打</div>
+              <div id="whyText">-</div>
+            </div>
+            <div class="learn-box">
+              <div class="learn-label" style="color:var(--emerald);">🎯 下一步计划</div>
+              <div id="effectText">-</div>
+            </div>
+          </div>
+          <div id="diffAlert" class="diff-alert" style="display:none;"></div>
+        </div>
+
+        <div id="warningBanner" class="diff-alert" style="display:none;margin-top:0;"></div>
+
+        <!-- Visual Hand + Dual-Brain (Agent vs Mortal v4) Comparison -->
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">🀄 当前场况</div>
+            <div id="doraStrip" style="display:flex;align-items:center;gap:4px;"></div>
+          </div>
+          <div id="callBar" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:4px;"></div>
+          <div id="handStrip" class="hand-row"><span class="sub">暂无手牌数据</span></div>
+          <div id="dualBrainBox" class="learn-grid" style="margin-top:8px;">
+            <div class="learn-box">
+              <div class="learn-label">🤖 Agent 决策</div>
+              <div id="agentChoiceText" class="sub">等待出牌阶段</div>
+            </div>
+            <div class="learn-box">
+              <div class="learn-label" style="color:var(--emerald);">🧠 Mortal v4</div>
+              <div id="mortalChoiceText" class="sub">等待同步</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: REVIEW & REPLAY LIBRARY -->
+      <section id="tab-review" class="tab-pane">
+        <div class="card">
+          <div class="card-head" style="margin-bottom:6px;">
+            <div class="card-title">🗂 历史对局复盘库</div>
+            <a id="exportJournalLink" class="btn" href="/api/journal/export" download>导出 JSONL</a>
+          </div>
+          <div style="display:flex;gap:6px;margin-bottom:8px;">
+            <select id="matchSelect" style="flex:1;"></select>
+            <button id="clearJournalBtn" class="btn">清空当前</button>
+          </div>
+          <div style="display:flex;gap:5px;">
+            <button id="filterAllBtn" class="btn active">全部巡次</button>
+            <button id="filterDiffBtn" class="btn">⚡ 仅看有分歧</button>
+          </div>
+        </div>
+        <div id="roundSummaryCard" class="card" style="display:none;border-color:rgba(56,189,248,0.45);background:rgba(14,165,233,0.08);">
+          <div class="card-title" style="margin-bottom:4px;">📝 本局复盘总结</div>
+          <div id="roundSummaryText" style="font-size:12px;line-height:1.55;"></div>
+        </div>
+        <div id="journalList" class="journal-list">
+          <div class="card sub">开打后每巡自动记录动作、为什么这样打、预期效果、有效进张牌面与有分歧提示（Agent vs Mortal v4）。</div>
+        </div>
+      </section>
+
+      <!-- TAB 3: TELEMETRY -->
+      <section id="tab-telemetry" class="tab-pane">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">⚡ 逐阶段耗时剖析</div>
+            <button id="clearMetricsBtn" class="btn">清空统计</button>
+          </div>
+          <div id="metricsHead" class="sub" style="margin-bottom:10px;">暂无数据</div>
+          <div id="metricsBars"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div class="card-title">🧠 预思考与缓存命中</div></div>
+          <div id="ponderStatsBox" class="sub">同步牌局后自动统计。</div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>雀魂 AI 助手 (Copilot)</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header class="head">
+      <div class="brand">
+        <span id="statusDot" class="dot"></span>
+        <span>雀魂 AI 助手</span>
+        <span id="modelBadge" class="pill sky">Copilot</span>
+      </div>
+      <label class="toggle" title="启用/停用本插件自动连接">
+        <input id="enabledToggle" type="checkbox" checked />
+        <span>启用</span>
+      </label>
+    </header>
+
+    <div id="statusLine" class="sub">正在检测 Copilot 本地桥接...</div>
+
+    <!-- Quick runtime controls (enabled when connected to Copilot extension) -->
+    <section id="controlCard" class="card" style="display:none;">
+      <div class="row">
+        <button id="modeAutoBtn" class="btn emerald" title="Copilot Agent 全自动托管">Agent 自动</button>
+        <button id="modeSuggestBtn" class="btn" title="仅显示 HUD 推荐，手动出牌">仅建议</button>
+        <button id="pauseBtn" class="btn danger">紧急暂停</button>
+      </div>
+      <div class="row" style="margin-top:6px;">
+        <button id="hudBtn" class="btn active">HUD 开</button>
+        <button id="resyncBtn" class="btn">🔄 重新同步</button>
+        <span id="roundLabel" class="sub mono" style="margin-left:auto;"></span>
+      </div>
+      <div id="latencyStrip" class="sub mono" style="margin-top:5px;display:none;"></div>
+      <div id="coachBox" class="coach" style="display:none;">
+        <div id="coachHeadline" class="coach-head"></div>
+        <div id="coachWhy" class="coach-line"></div>
+        <div id="coachEffect" class="coach-line green"></div>
+      </div>
+    </section>
+
+    <!-- One-time pairing configuration -->
+    <details id="pairDetails" class="card" open>
+      <summary>🔗 连接 Copilot 桥接（配对一次永久自动连）</summary>
+      <div class="form">
+        <label>
+          <span>快速粘贴配对码（或分别填写下方地址和 Token）</span>
+          <input id="pairingPaste" type="text" placeholder="粘贴 Copilot 面板里的 http://127.0.0.1:14720#TOKEN" autocomplete="off" />
+        </label>
+        <label>
+          <span>本地桥接地址</span>
+          <input id="bridgeUrl" type="text" value="http://127.0.0.1:14720" autocomplete="off" />
+        </label>
+        <label>
+          <span>配对 Token</span>
+          <input id="bridgeToken" type="password" placeholder="32位配对码" autocomplete="off" />
+        </label>
+        <div class="row" style="justify-content:flex-end;">
+          <button id="saveBtn" class="btn active">保存并连接</button>
+        </div>
+        <div id="pairMsg" class="sub" style="display:none;"></div>
+      </div>
+    </details>
+
+    <footer class="tip">
+      💡 提示：把雀魂单独放一个浏览器窗口（别切去同窗口其它标签页），可避免浏览器后台节流，与 Copilot 原生 <code>gemini-4-neon</code> 保持 1–2s 级响应。
+    </footer>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

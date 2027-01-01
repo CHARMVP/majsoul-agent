@@ -1,0 +1,306 @@
+{
+  "version": 1,
+  "initialization": "module",
+  "tools": [
+    {
+      "name": "majsoul_turn",
+      "description": "Ultra-lean single-call Mahjong Soul turn tool (supports main & non-blocking ponder roles, short act/q/sq params, server-side tileIndex lookup, and short-context relay handoff).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "instanceId": { "type": "string" },
+          "role": { "type": "string", "enum": ["main", "ponder"], "description": "'main' (default) waits for live turns; 'ponder' runs non-blocking opponent-turn speculation." },
+          "agentId": { "type": "string", "description": "Optional agent identifier for short-context relay handoff." },
+          "maxLiveTurns": { "type": "integer", "minimum": 0, "maximum": 30, "description": "Optional cap of live turns before returning END handoff=true to rotate to a fresh Sub-Agent." },
+          "act": { "type": "string", "enum": ["d", "r", "s", "p", "c", "k", "t", "ron", "ponder", "discard", "riichi", "skip", "pon", "chi", "kan", "tsumo"] },
+          "actionType": { "type": "string", "enum": ["discard", "riichi", "tsumo", "ron", "pon", "chi", "kan", "skip", "ponder"] },
+          "tile": { "type": "string", "description": "Tile code (e.g. '3z', '0m') or 'tsumogiri'; server resolves tileIndex automatically." },
+          "tileIndex": { "type": "integer", "minimum": 0, "maximum": 13 },
+          "isTsumoTile": { "type": "boolean" },
+          "q": { "type": "array", "items": { "type": "string" }, "description": "Shorthand multi-turn discardQueue (e.g. ['9p','8s'])." },
+          "sq": { "type": "array", "items": { "type": "string" }, "description": "Shorthand defensive 100% safeQueue against Riichi (e.g. ['2m','4m'])." },
+          "defaultDiscard": { "type": "string" },
+          "onDraw": { "type": "object" },
+          "category": { "type": "string" },
+          "why": { "type": "string" },
+          "effect": { "type": "string" },
+          "nextPlan": { "type": "object" },
+          "ponderPlan": { "type": "object" },
+          "continuous": { "type": "boolean", "description": "When true, stays parked silently across round endings, match transitions, and pauses so one Sub-Agent seamlessly plays entire East/South matches nonstop." },
+          "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 120000 }
+        }
+      }
+    },
+    {
+      "name": "majsoul_annotate",
+      "description": "Asynchronously enriches one or more past turns in the learning journal with LLM coaching commentary (category/why/effect) without blocking real-time gameplay.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "instanceId": { "type": "string" },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "step": { "type": "integer" },
+                "category": { "type": "string" },
+                "why": { "type": "string" },
+                "effect": { "type": "string" }
+              }
+            }
+          }
+        },
+        "required": ["notes"]
+      }
+    }
+  ],
+  "canvases": [
+    {
+      "id": "majsoul-table",
+      "displayName": "雀魂 AI 出牌助手",
+      "description": "Core Mahjong Soul (雀魂) discard advisor and Computer-Use auto-play planner with 16:9 calibration and pause guardrail.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "matchId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Durable match identifier (e.g. 'east-1' or 'default')."
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["auto", "suggest"],
+            "description": "Initial mode: 'auto' (default, auto-plan clicks) or 'suggest' (advise only)."
+          },
+          "profile": {
+            "type": "string",
+            "enum": ["balanced", "big-hand", "max-score"],
+            "description": "Scoring strategy profile (default: 'balanced')."
+          },
+          "engine": {
+            "type": "string",
+            "enum": ["local", "mortal", "llm"],
+            "description": "Decision engine: 'local' (heuristic rules), 'mortal' (local Mortal v4 ONNX), or 'llm' (Copilot LLM Agent)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "actions": [
+        {
+          "name": "update_table",
+          "description": "Sync observed Majsoul table state (hand left-to-right, tsumo, dora, discards, melds, riichi players, availableActions). Returns recommended play, compact Top-3 Agent brief, silent precompute fastPath, and auto click plan when in auto mode.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "roundLabel": { "type": "string" },
+              "roundWind": { "type": "string" },
+              "seatWind": { "type": "string" },
+              "honba": { "type": "integer", "minimum": 0 },
+              "riichiSticks": { "type": "integer", "minimum": 0 },
+              "remainingTiles": { "type": "integer", "minimum": 0, "maximum": 136 },
+              "doraIndicators": {
+                "anyOf": [
+                  { "type": "string" },
+                  { "type": "array", "items": { "type": "string" } }
+                ]
+              },
+              "hand": {
+                "anyOf": [
+                  { "type": "string" },
+                  { "type": "array", "items": { "type": "string" } }
+                ]
+              },
+              "tsumo": { "type": ["string", "null"] },
+              "lastDiscard": { "type": ["string", "null"] },
+              "riichiPlayers": {
+                "type": "array",
+                "items": { "type": "string", "enum": ["self", "right", "across", "left"] }
+              },
+              "postRiichiSafeTiles": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "availableActions": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "scores": {
+                "type": "object",
+                "properties": {
+                  "self": { "type": "integer" },
+                  "right": { "type": "integer" },
+                  "across": { "type": "integer" },
+                  "left": { "type": "integer" }
+                }
+              },
+              "discards": {
+                "type": "object",
+                "properties": {
+                  "self": { "type": "array", "items": { "type": "string" } },
+                  "right": { "type": "array", "items": { "type": "string" } },
+                  "across": { "type": "array", "items": { "type": "string" } },
+                  "left": { "type": "array", "items": { "type": "string" } }
+                }
+              },
+              "melds": {
+                "type": "object",
+                "properties": {
+                  "self": { "type": "array" },
+                  "right": { "type": "array" },
+                  "across": { "type": "array" },
+                  "left": { "type": "array" }
+                }
+              },
+              "executedTile": {
+                "type": "string",
+                "description": "Optional actual discarded tile if overriding the engine top recommendation, so next-turn precomputation warms the real hand."
+              },
+              "wsFrames": {
+                "type": "array",
+                "description": "Optional base64-encoded Majsoul WebSocket binary frames (string or { b64, at }) to decode board state automatically without screenshots.",
+                "items": {
+                  "anyOf": [
+                    { "type": "string" },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "b64": { "type": "string" },
+                        "at": { "type": "number" }
+                      },
+                      "required": ["b64"]
+                    }
+                  ]
+                }
+              },
+              "resetWsTracker": {
+                "type": "boolean",
+                "description": "Set true to reset the per-match WebSocket state tracker before ingesting wsFrames."
+              },
+              "timings": {
+                "type": "object",
+                "description": "Optional per-stage latency telemetry (ms) and epoch timestamps (Date.now()) for automatic stage splitting.",
+                "properties": {
+                  "oppWaitMs": { "type": "number", "minimum": 0 },
+                  "captureMs": { "type": "number", "minimum": 0 },
+                  "visionParseMs": { "type": "number", "minimum": 0 },
+                  "llmDecideMs": { "type": "number", "minimum": 0 },
+                  "gameActMs": { "type": "number", "minimum": 0 },
+                  "prevGameActMs": { "type": "number", "minimum": 0 },
+                  "prevActStartedAt": { "type": "number", "minimum": 0 },
+                  "prevActEndedAt": { "type": "number", "minimum": 0 },
+                  "captureStartedAt": { "type": "number", "minimum": 0 },
+                  "captureEndedAt": { "type": "number", "minimum": 0 },
+                  "speculativeParallel": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "plan_action",
+          "description": "Submit a Mahjong action/tile decision (with optional structured learning commentary: category, why, effect) to execute in the browser loop or preview in the console.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "actionType": {
+                "type": "string",
+                "enum": ["discard", "riichi", "tsumo", "ron", "pon", "chi", "kan", "skip", "confirm_dialog", "toggle_no_call"]
+              },
+              "tile": { "type": "string" },
+              "tileIndex": { "type": "integer", "minimum": 0, "maximum": 13 },
+              "isTsumoTile": { "type": "boolean" },
+              "category": { "type": "string", "description": "Optional tactical tag (e.g. 牌效 / 打点 / 立直/默听 / 副露判断 / 防守弃和 / 场况顺位)." },
+              "why": { "type": "string", "description": "Concise explanation of why this move is chosen." },
+              "effect": { "type": "string", "description": "Expected quantitative or tactical outcome of this move." }
+            }
+          }
+        },
+        {
+          "name": "set_mode",
+          "description": "Switch between 'suggest' and 'auto', toggle emergency pause or in-game HUD, change scoring profile, switch decision engine ('local' / 'mortal' / 'llm'), or configure LLM sub-agent model/reasoning/context.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "mode": { "type": "string", "enum": ["suggest", "auto"] },
+              "paused": { "type": "boolean" },
+              "hudEnabled": { "type": "boolean" },
+              "profile": { "type": "string", "enum": ["balanced", "big-hand", "max-score"] },
+              "engine": { "type": "string", "enum": ["local", "mortal", "llm"] },
+              "llmConfig": {
+                "type": "object",
+                "properties": {
+                  "model": { "type": "string", "minLength": 1 },
+                  "reasoningEffort": { "type": "string", "enum": ["none", "low", "medium", "high", "xhigh", "max"] },
+                  "contextTier": { "type": "string", "enum": ["default", "long_context"] },
+                  "includeLocalRef": { "type": "boolean" },
+                  "includeMortalRef": { "type": "boolean" },
+                  "autoSkipObviousCalls": { "type": "boolean" },
+                  "autoFastTsumogiri": { "type": "boolean" },
+                  "autoEarlyHonors": { "type": "boolean" },
+                  "ponderEnabled": { "type": "boolean" },
+                  "asyncPonder": { "type": "boolean" },
+                  "conciseOutput": { "type": "boolean" },
+                  "maxLlmWaitMs": { "type": "integer", "minimum": 0, "maximum": 30000 },
+                  "directApi": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": { "type": "boolean" },
+                      "provider": { "type": "string", "enum": ["gemini", "openai"] },
+                      "baseUrl": { "type": "string" },
+                      "model": { "type": "string" },
+                      "apiKey": { "type": "string" },
+                      "thinkingBudget": { "type": "integer", "minimum": 0 },
+                      "timeoutMs": { "type": "integer", "minimum": 2000, "maximum": 30000 }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "calibrate_viewport",
+          "description": "Calibrate Majsoul window bounds, browser insets, and click style (double_click or single_click) for 16:9 coordinate mapping.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "windowTitle": { "type": "string" },
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "width": { "type": "number", "minimum": 320 },
+              "height": { "type": "number", "minimum": 180 },
+              "insetTop": { "type": "number", "minimum": 0 },
+              "insetBottom": { "type": "number", "minimum": 0 },
+              "insetLeft": { "type": "number", "minimum": 0 },
+              "insetRight": { "type": "number", "minimum": 0 },
+              "discardStyle": { "type": "string", "enum": ["double_click", "single_click", "drag"] }
+            }
+          }
+        },
+        {
+          "name": "confirm_action",
+          "description": "Record observed execution ('executed') or cancel ('cancelled') the active click plan by planId; also warms next-turn precompute cache after discard/riichi.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "planId": { "type": "string", "minLength": 1 },
+              "decision": { "type": "string", "enum": ["executed", "cancelled"] },
+              "note": { "type": "string" },
+              "gameActMs": { "type": "number", "minimum": 0 }
+            },
+            "required": ["planId", "decision"]
+          }
+        },
+        {
+          "name": "get_state",
+          "description": "Return current match state, Top-3 Agent brief, 16:9 gameRect, observationRegions, and pending click plan.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+.github/extensions/*/.source-write.lock
+.venv-mortal/
+models/
+node_modules/
+desktop-data/
+.env.local
+
+
+
