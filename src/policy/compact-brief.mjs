@@ -93,7 +93,17 @@ export function expandTurnInput(raw = {}, state = null) {
   const input = { ...raw };
   const rawAct = input.actionType ?? input.act;
   if (typeof rawAct === "string" && rawAct.trim()) {
-    const mapped = SHORT_ACTION_MAP[rawAct.trim().toLowerCase()];
+    let trimmed = rawAct.trim();
+    // Also accept colon shorthand like "discard:9p", "d:9p", "riichi:8m", "r:8m", "chi:3p|5p"
+    const colonIdx = trimmed.indexOf(":");
+    if (colonIdx > 0) {
+      const actHead = trimmed.slice(0, colonIdx).trim();
+      const actTail = trimmed.slice(colonIdx + 1).trim();
+      trimmed = actHead;
+      if (actTail && !input.tile) input.tile = actTail;
+    }
+    const lower = trimmed.toLowerCase();
+    const mapped = SHORT_ACTION_MAP[lower] || (lower === "pass" ? "skip" : null);
     if (mapped) input.actionType = mapped;
   }
 
@@ -181,7 +191,10 @@ export function formatCompactTurnText(
   const handStr = groupMpsz((a.handSlots || []).map((x) => x.code));
   const tsumoPart = t.tsumo ? ` 摸:${t.tsumo}` : t.lastDiscard ? ` 他切:${t.lastDiscard}` : "";
   const availPart = t.availableActions?.length ? ` 可:${t.availableActions.join(",")}` : "";
-  lines.push(`手:${handStr}${tsumoPart}${availPart}`);
+  const chiCombos = Array.isArray(t.callCombinations?.chi) && t.callCombinations.chi.length >= 2
+    ? ` 吃法:${t.callCombinations.chi.map((c) => String(c).replace(/\|/g, "")).join("/")}`
+    : "";
+  lines.push(`手:${handStr}${tsumoPart}${availPart}${chiCombos}`);
 
   // Rivers & Melds (omit empty seats)
   const riverParts = [];
@@ -217,7 +230,12 @@ export function formatCompactTurnText(
 
   if (includeMortalRef && state.mortalAdvice?.actionType) {
     const m = state.mortalAdvice;
-    lines.push(`Mortal:${m.actionType}${m.tile ? " " + m.tile : ""}${typeof m.qValue === "number" ? " Q=" + m.qValue.toFixed(2) : ""}`);
+    const detail = m.meldShape
+      ? ` ${m.meldShape}${m.consumedTiles?.length ? `(用${m.consumedTiles.join("")})` : ""}`
+      : m.tile
+        ? ` ${m.tile}`
+        : "";
+    lines.push(`Mortal:${m.actionType}${detail}${typeof m.qValue === "number" ? " Q=" + m.qValue.toFixed(2) : ""}`);
   }
 
   return lines.join("\n");

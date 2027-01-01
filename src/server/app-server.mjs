@@ -198,38 +198,126 @@ function buildHudPayload(state) {
           primary: true,
           normX: s.normX,
           normY: s.normY,
-          label: isTile ? (plan.actionType === "riichi" ? `▼ 立直切 ${plan.tile || ""}` : `▼ 切 ${plan.tile || ""}`) : `▼ ${cnAct}`,
+          label: isTile
+            ? plan.actionType === "riichi"
+              ? `▼ 立直切 ${plan.tile || ""}`
+              : `▼ 切 ${plan.tile || ""}`
+            : s.comboLabel
+              ? `▼ 选 ${s.comboLabel}`
+              : s.meldShape
+                ? `▼ ${cnAct} ${s.meldShape}`
+                : `▼ ${cnAct}`,
         });
       }
-      // #5: When Agent & Mortal v4 disagree on discard tile, overlay blue secondary marker for Mortal's pick!
+      if (plan.actionType === "chi" && Array.isArray(plan.consumedTiles) && plan.consumedTiles.length > 0) {
+        const usedIdx = new Set();
+        for (const code of plan.consumedTiles) {
+          const idx = (a.handSlots || []).findIndex((slot, i) => slot.code === code && !usedIdx.has(i));
+          if (idx >= 0) {
+            usedIdx.add(idx);
+            try {
+              const pt = getHandTileTarget({
+                tileIndex: idx,
+                closedCount: a.handSlots.length,
+                isTsumoTile: false,
+                viewport: state.viewport,
+              });
+              markers.push({
+                kind: "tile",
+                primary: true,
+                normX: pt.normX,
+                normY: pt.normY,
+                label: `吃用 ${code}`,
+              });
+            } catch {}
+          }
+        }
+      }
+      // #5: When Agent & local ML disagree on action, discard tile, or Chi/Pon combo, overlay blue secondary marker!
       const ma = state.mortalAdvice;
-      if (
-        engine === "llm" &&
+      const cnMap = { discard: "切", riichi: "立直", pon: "碰", chi: "吃", kan: "杠", tsumo: "自摸", ron: "荣和", skip: "跳过" };
+      const normCombo = (s) =>
+        String(s || "")
+          .split("|")
+          .map((p) => p.replace(/[^0-9mpsz]/gi, "").toLowerCase())
+          .filter(Boolean)
+          .sort()
+          .join("|");
+      const mlComboDiffers =
         ma &&
-        ["discard", "riichi"].includes(ma.actionType) &&
-        ma.tile &&
-        ma.tile !== plan.tile &&
-        typeof ma.tileIndex === "number"
-      ) {
+        ["chi", "pon"].includes(ma.actionType) &&
+        ma.actionType === plan.actionType &&
+        ma.chosenCombo &&
+        plan.chosenCombo &&
+        normCombo(ma.chosenCombo) !== normCombo(plan.chosenCombo);
+      const mlDisagrees =
+        ma &&
+        ma.actionType &&
+        ma.actionType !== "wait" &&
+        (ma.actionType !== plan.actionType ||
+          mlComboDiffers ||
+          (!["chi", "pon"].includes(ma.actionType) && ma.tile && plan.tile && ma.tile !== plan.tile));
+      if (engine === "llm" && mlDisagrees) {
         try {
-          const pt = getHandTileTarget({
-            tileIndex: ma.tileIndex,
-            closedCount: a.handSlots.length,
-            isTsumoTile: Boolean(ma.isTsumoTile),
-            viewport: state.viewport,
-          });
-          markers.push({
-            kind: "tile",
-            primary: false,
-            normX: pt.normX,
-            normY: pt.normY,
-            label: `ML ${ma.tile}`,
-          });
+          if (["discard", "riichi"].includes(ma.actionType) && ma.tile && typeof ma.tileIndex === "number") {
+            const pt = getHandTileTarget({
+              tileIndex: ma.tileIndex,
+              closedCount: a.handSlots.length,
+              isTsumoTile: Boolean(ma.isTsumoTile),
+              viewport: state.viewport,
+            });
+            markers.push({
+              kind: "tile",
+              primary: false,
+              normX: pt.normX,
+              normY: pt.normY,
+              label: ma.actionType === "riichi" ? `ML 立直${ma.tile}` : `ML ${ma.tile}`,
+            });
+          } else {
+            const cnMa = cnMap[ma.actionType] || ma.actionType;
+            const pt = getActionButtonTarget({
+              actionType: ma.actionType,
+              availableActions: t.availableActions || [],
+              viewport: state.viewport,
+            });
+            markers.push({
+              kind: "button",
+              primary: false,
+              normX: pt.normX,
+              normY: pt.normY,
+              label: ma.meldShape ? `ML ${cnMa} ${ma.meldShape}` : `ML ${cnMa}`,
+            });
+            if (["chi", "pon"].includes(ma.actionType) && Array.isArray(ma.consumedTiles) && ma.consumedTiles.length > 0) {
+              const usedIdx = new Set();
+              for (const code of ma.consumedTiles) {
+                const idx = (a.handSlots || []).findIndex((slot, i) => slot.code === code && !usedIdx.has(i));
+                if (idx >= 0) {
+                  usedIdx.add(idx);
+                  const hpt = getHandTileTarget({
+                    tileIndex: idx,
+                    closedCount: a.handSlots.length,
+                    isTsumoTile: false,
+                    viewport: state.viewport,
+                  });
+                  markers.push({
+                    kind: "tile",
+                    primary: false,
+                    normX: hpt.normX,
+                    normY: hpt.normY,
+                    label: `ML ${cnMa}用 ${code}`,
+                  });
+                }
+              }
+            }
+          }
         } catch {}
       }
     } else if (state.mortalAdvice && state.mortalAdvice.actionType && state.mortalAdvice.actionType !== "wait") {
       try {
         const ma = state.mortalAdvice;
+        const cnMap = { discard: "切", riichi: "立直", pon: "碰", chi: "吃", kan: "杠", tsumo: "自摸", ron: "荣和", skip: "跳过" };
+        const cnMa = cnMap[ma.actionType] || ma.actionType;
+        const mlIsPrimary = engine === "mortal";
         if (["discard", "riichi"].includes(ma.actionType) && ma.tile) {
           const pt = getHandTileTarget({
             tileIndex: ma.tileIndex,
@@ -239,10 +327,10 @@ function buildHudPayload(state) {
           });
           markers.push({
             kind: "tile",
-            primary: engine === "mortal",
+            primary: mlIsPrimary,
             normX: pt.normX,
             normY: pt.normY,
-            label: engine === "mortal" ? `▼ ${ma.actionType === "riichi" ? "立直 " : "切 "}${ma.tile}` : `ML ${ma.tile}`,
+            label: mlIsPrimary ? `▼ ${ma.actionType === "riichi" ? "立直 " : "切 "}${ma.tile}` : `ML ${ma.tile}`,
           });
         } else {
           const pt = getActionButtonTarget({
@@ -250,13 +338,36 @@ function buildHudPayload(state) {
             availableActions: t.availableActions || [],
             viewport: state.viewport,
           });
+          const shapeSuffix = ma.meldShape ? ` ${ma.meldShape}` : "";
           markers.push({
             kind: "button",
-            primary: engine === "mortal",
+            primary: mlIsPrimary,
             normX: pt.normX,
             normY: pt.normY,
-            label: engine === "mortal" ? `▼ ${ma.actionType.toUpperCase()}` : `ML ${ma.actionType.toUpperCase()}`,
+            label: mlIsPrimary ? `▼ ${cnMa}${shapeSuffix}` : `ML ${cnMa}${shapeSuffix}`,
           });
+          if (["chi", "pon"].includes(ma.actionType) && Array.isArray(ma.consumedTiles) && ma.consumedTiles.length > 0) {
+            const usedIdx = new Set();
+            for (const code of ma.consumedTiles) {
+              const idx = (a.handSlots || []).findIndex((slot, i) => slot.code === code && !usedIdx.has(i));
+              if (idx >= 0) {
+                usedIdx.add(idx);
+                const hpt = getHandTileTarget({
+                  tileIndex: idx,
+                  closedCount: a.handSlots.length,
+                  isTsumoTile: false,
+                  viewport: state.viewport,
+                });
+                markers.push({
+                  kind: "tile",
+                  primary: mlIsPrimary,
+                  normX: hpt.normX,
+                  normY: hpt.normY,
+                  label: mlIsPrimary ? `${cnMa}用 ${code}` : `ML ${cnMa}用 ${code}`,
+                });
+              }
+            }
+          }
         }
       } catch {}
     }
@@ -269,12 +380,26 @@ function buildHudPayload(state) {
     !state.wsStatus?.roundEnded &&
     !plan;
   const activeHeadline = plan
-    ? formatCleanActionLabel(plan.actionType, plan.tile)
+    ? plan.actionType === "chi" && plan.meldShape
+      ? `吃 ${plan.meldShape}${plan.consumedTiles?.length ? `（用 ${plan.consumedTiles.join("")}）` : ""}`
+      : formatCleanActionLabel(plan.actionType, plan.tile)
     : isThinking
       ? "思考中..."
       : state.mortalAdvice?.actionType && state.mortalAdvice.actionType !== "wait"
-        ? formatCleanActionLabel(state.mortalAdvice.actionType, state.mortalAdvice.tile)
+        ? state.mortalAdvice.actionType === "chi" && state.mortalAdvice.meldShape
+          ? `吃 ${state.mortalAdvice.meldShape}${state.mortalAdvice.consumedTiles?.length ? `（用 ${state.mortalAdvice.consumedTiles.join("")}）` : ""}`
+          : formatCleanActionLabel(state.mortalAdvice.actionType, state.mortalAdvice.tile)
         : "等待牌局同步...";
+
+  const curStep = state.wsStatus?.lastStep ?? null;
+  const curShanten = a?.currentShanten?.shanten ?? null;
+  const learningFresh = Boolean(
+    learning &&
+      (!learning.roundLabel || !t?.roundLabel || learning.roundLabel === t.roundLabel) &&
+      (curStep === null || learning.step == null || (curStep >= learning.step && curStep - learning.step <= 4)) &&
+      !(curShanten === 0 && typeof learning.metrics?.shanten === "number" && learning.metrics.shanten > 0)
+  );
+  const freshLearn = learningFresh ? learning : null;
 
   return {
     enabled: true,
@@ -282,10 +407,10 @@ function buildHudPayload(state) {
     engine,
     model: engine === "llm" ? getActiveModelName(state) : null,
     headline: activeHeadline,
-    category: learning?.category || "",
-    why: learning?.why || "",
-    effect: learning?.effect || "",
-    disagreement: Boolean(learning?.disagreement),
+    category: freshLearn?.category || "",
+    why: freshLearn?.why || "",
+    effect: freshLearn?.effect || "",
+    disagreement: Boolean(freshLearn?.disagreement),
     markers,
   };
 }
@@ -671,7 +796,9 @@ export async function startDesktopServer({
     ctx.deadlineTimer = setTimeout(() => fireLlmDeadlineFallback(matchId, step), waitMs);
   }
 
-  async function syncMortalIfNeeded(matchId, { forceReplay = false } = {}) {
+  const mortalQueues = new Map();
+
+  async function _syncMortalSerial(matchId, { forceReplay = false } = {}) {
     const state = store.load(matchId);
     if (!mortalClient.availability().available) return state;
     const tracker = store.getWsTracker(matchId);
@@ -698,8 +825,37 @@ export async function startDesktopServer({
       });
       mortalSyncedMatches.add(matchId);
       if (res.action) return store.applyMortalDecision(matchId, res);
-    } catch {}
+    } catch (err) {
+      console.error(`[mortal] react failed: ${err?.message || err}`);
+      mortalSyncedMatches.delete(matchId);
+      if (!forceReplay) {
+        const fullEvents = tracker.getRoundMjaiEvents();
+        if (fullEvents.length > 0) {
+          try {
+            const retryRes = await mortalClient.react(matchId, {
+              playerId: tracker.selfSeat,
+              events: fullEvents,
+              table: state.table,
+              viewport: state.viewport,
+            });
+            mortalSyncedMatches.add(matchId);
+            if (retryRes.action) return store.applyMortalDecision(matchId, retryRes);
+          } catch (retryErr) {
+            console.error(`[mortal] replay failed: ${retryErr?.message || retryErr}`);
+          }
+        }
+      }
+    }
     return store.load(matchId);
+  }
+
+  function syncMortalIfNeeded(matchId, opts = {}) {
+    const prev = mortalQueues.get(matchId) || Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(() => _syncMortalSerial(matchId, opts));
+    mortalQueues.set(matchId, next);
+    return next;
   }
 
   function buildPayload(matchId = ctx.matchId) {
@@ -1194,29 +1350,34 @@ export async function startDesktopServer({
             }
           );
           wsStatus = state.wsStatus || wsStatus;
-          if (wsStatus?.roundEnded) {
-            clearLlmDeadline();
-            ctx.llmPonderPlan = null;
-            ctx.pendingWaitingTable = null;
-            ctx.turnArrivedAt = 0;
-            ctx.directLlmInFlightStep = null;
-            triggerRoundEndSummary(matchId);
-          } else if (wsStatus?.isMyTurn) {
-            clearLlmDeadline();
-            ctx.turnArrivedAt = updateArrivedAt;
-          }
-          state = await syncMortalIfNeeded(matchId);
-          const autoRes = applyAutoOrPonder(matchId);
-          if (autoRes.applied) {
-            state = autoRes.state;
-            if (!ctx.llmPonderPlan && ctx.pendingWaitingTable) {
-              triggerDirectPonder(matchId);
+          if (!wsStatus?.noOp) {
+            if (wsStatus?.roundEnded) {
+              clearLlmDeadline();
+              ctx.llmPonderPlan = null;
+              ctx.pendingWaitingTable = null;
+              ctx.turnArrivedAt = 0;
+              ctx.directLlmInFlightStep = null;
+              triggerRoundEndSummary(matchId);
+            } else if (wsStatus?.isMyTurn) {
+              clearLlmDeadline();
+              ctx.turnArrivedAt = updateArrivedAt;
             }
-          }
-          broadcast(matchId);
-          if (wsStatus?.isMyTurn && !wsStatus?.roundEnded && !autoRes.applied) {
-            armLlmDeadline(matchId, wsStatus.lastStep ?? -1);
-            triggerDirectLlm(matchId);
+            if (body.resetWsTracker) {
+              mortalSyncedMatches.delete(matchId);
+            }
+            state = await syncMortalIfNeeded(matchId, { forceReplay: Boolean(body.resetWsTracker) });
+            const autoRes = applyAutoOrPonder(matchId);
+            if (autoRes.applied) {
+              state = autoRes.state;
+              if (!ctx.llmPonderPlan && ctx.pendingWaitingTable) {
+                triggerDirectPonder(matchId);
+              }
+            }
+            broadcast(matchId);
+            if (wsStatus?.isMyTurn && !wsStatus?.roundEnded && !autoRes.applied) {
+              armLlmDeadline(matchId, wsStatus.lastStep ?? -1);
+              triggerDirectLlm(matchId);
+            }
           }
         } else if (body.requestCurrentPlan) {
           if (state.engine === "mortal") {
@@ -1259,6 +1420,7 @@ export async function startDesktopServer({
           {
             shouldAct: canActNow,
             awaitingLlmDecision,
+            needsResync: Boolean(wsFrames.length > 0 && !wsStatus?.hasRound && !wsStatus?.roundEnded),
             animDelayMs,
             engine: state.engine || "local",
             paused: state.paused,

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "雀魂 AI 助手 (Copilot Bridge)",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "description": "零手动注入连接雀魂网页端与 GitHub Copilot 麻将 Agent：document_start 只读 WS 采集、游戏内透明 HUD 与自动出牌执行器。",
   "permissions": ["storage"],
   "host_permissions": [

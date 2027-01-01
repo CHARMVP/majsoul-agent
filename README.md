@@ -1,4 +1,4 @@
-# majsoul-agent (v0.1.0)
+# majsoul-agent (v0.2.0)
 
 基于 **被动只读 WebSocket 采集 + LLM Agent + 本地 ML 协同** 的雀魂（Mahjong Soul）四人立直麻将 AI 助手与复盘工具。
 

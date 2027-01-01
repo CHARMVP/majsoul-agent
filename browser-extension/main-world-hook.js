@@ -294,6 +294,7 @@
     lastActTiming: null,
     awaitingLlm: false,
     pendingKickoff: false,
+    lastAutoResyncAt: 0,
     turnsExecuted: 0,
     lastError: null,
     lastResponse: null,
@@ -322,7 +323,7 @@
 
     async executeSteps(steps, actionType = null) {
       const startedAt = Date.now();
-      const interStepMs = actionType === "riichi" ? 650 : ["chi", "pon", "kan"].includes(actionType) ? 580 : 420;
+      const interStepMs = ["riichi", "chi", "pon", "kan"].includes(actionType) ? 650 : 420;
       for (let i = 0; i < steps.length; i++) {
         const s = steps[i];
         const isTileSwipe =
@@ -409,6 +410,13 @@
         });
         this.lastError = null;
         hud.render(data.hud);
+        // Self-heal immediately if backend restarted mid-round and needs ActionNewRound from historyRing!
+        if (data.needsResync && historyRing.length > 0 && Date.now() - this.lastAutoResyncAt >= 3000) {
+          this.lastAutoResyncAt = Date.now();
+          this.busy = false;
+          await this.resync();
+          return;
+        }
         this.awaitingLlm = Boolean(data.awaitingLlmDecision);
 
         const resumedToAuto =

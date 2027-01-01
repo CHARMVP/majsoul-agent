@@ -108,9 +108,18 @@ class MortalSession:
                 last_raw = '{"type":"none"}'
                 continue
             if ev_type == "start_kyoku":
-                self.event_log = self.event_log[:1]
+                # Always reset libriichi.Bot cleanly (<0.05ms) on every start_kyoku!
+                # Mortal v4 reads bakaze/kyoku/honba/scores directly from start_kyoku, so a fresh Bot
+                # preserves 100% strength while making cross-match transitions (e.g. 南4 -> 东1) crash-proof!
+                self.reset(self.player_id)
             ev_str = json.dumps(ev, separators=(",", ":"))
-            last_raw = self.bot.react(ev_str)
+            try:
+                last_raw = self.bot.react(ev_str)
+            except Exception:
+                # Never leave Bot wedged after a desynced frame: reset state so next replay recovers cleanly
+                self.bot = None
+                self.event_log = []
+                raise
             self.event_log.append(ev_str)
 
         reaction = json.loads(last_raw) if last_raw else {"type": "none"}

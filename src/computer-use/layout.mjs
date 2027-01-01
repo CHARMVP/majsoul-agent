@@ -208,7 +208,7 @@ export function getCallChoiceTarget({
   const idx = Math.max(0, Math.min(count - 1, Number(comboIndex) || 0));
   const stepX = layoutOverrides.callChoiceStepX ?? (count >= 4 ? 0.115 : 0.14);
   const centerX = layoutOverrides.callChoiceCenterX ?? 0.5;
-  const normY = layoutOverrides.callChoiceY ?? 0.725;
+  const normY = layoutOverrides.callChoiceY ?? 0.735;
   const startX = centerX - ((count - 1) * stepX) / 2;
   const normX = Math.max(0.15, Math.min(0.85, startX + idx * stepX));
   return normalizedToPixel(normX, normY, viewport);
