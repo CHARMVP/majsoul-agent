@@ -1,4 +1,4 @@
-# majsoul-agent (v0.2.0)
+# majsoul-agent (v0.3.0)
 
 基于 **被动只读 WebSocket 采集 + LLM Agent + 本地 ML 协同** 的雀魂（Mahjong Soul）四人立直麻将 AI 助手与复盘工具。
 
@@ -22,7 +22,7 @@
 详细安装、配对、快捷键与常见问题请直接阅读 👉 **[完整使用指南（docs/usage-guide.md）](docs/usage-guide.md)**。
 
 ```bash
-# 1. 安装依赖 & 运行全量测试（32 项测试）
+# 1. 安装依赖 & 运行全量测试（33 项测试）
 npm install
 npm test
 

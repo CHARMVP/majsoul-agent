@@ -548,7 +548,7 @@ export function renderCanvasHtml(matchId) {
               '<td><strong>' + esc(r.label) + '</strong> <span class="mono sub">' + esc(r.code) + '</span></td>' +
               '<td>' + (r.shanten === 0 ? "听牌" : r.shanten + "向听") + (r.isFuriten ? ' <span class="danger">振听</span>' : '') + '</td>' +
               '<td><strong>' + r.ukeireCount + '</strong> 枚</td>' +
-              '<td><strong>' + (r.value?.expectedPoints ?? "-") + '</strong> <span class="sub">' + esc(route) + '</span></td>' +
+              '<td><strong>' + (r.value?.exactTenpai && r.value.lowPoints !== r.value.highPoints ? (r.value.lowPoints + "~" + r.value.highPoints) : (r.value?.expectedPoints ?? "-")) + '</strong> <span class="sub">' + esc(route) + '</span></td>' +
               '<td><span class="' + sCls + '">' + r.safety.score + '</span></td></tr>';
           }).join("")
         : '<tr><td colspan="5" class="sub">' + (a.canTsumo ? "可自摸和牌" : "等待摸牌或鸣牌") + '</td></tr>';

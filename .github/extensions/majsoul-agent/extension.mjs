@@ -154,6 +154,12 @@ const HUD_ACT_CN = {
   skip: "跳过",
 };
 
+const fmtHudTile = (code) => {
+  if (typeof code !== "string") return "";
+  const m = code.trim().match(/^0([mps])$/i);
+  return m ? `赤5${m[1].toLowerCase()}` : code;
+};
+
 function buildHudPayload(state) {
   if (state.hudEnabled === false) return { enabled: false };
   // Never draw stale on-disk hand markers when the live WS tracker has not yet synced the current round!
@@ -178,10 +184,11 @@ function buildHudPayload(state) {
           (typeof s.normY === "number" && s.normY >= 0.85 && s.normX >= 0.1 && s.normX <= 0.88) ||
           (s.kind === "drag" && typeof s.toY === "number" && s.toY < s.y - 30);
         const cnAct = HUD_ACT_CN[plan.actionType] || plan.actionType || "";
+        const tileText = fmtHudTile(plan.tile || "");
         const tileLbl =
           plan.actionType === "riichi"
-            ? `▼ ${ownerPrefix}立直切 ${plan.tile || ""}`
-            : `▼ ${ownerPrefix}切 ${plan.tile || ""}`;
+            ? `▼ ${ownerPrefix}立直切 ${tileText}`
+            : `▼ ${ownerPrefix}切 ${tileText}`;
         const btnLbl = s.comboLabel
           ? `▼ 选 ${s.comboLabel}`
           : s.meldShape
@@ -214,7 +221,7 @@ function buildHudPayload(state) {
                 primary: true,
                 normX: pt.normX,
                 normY: pt.normY,
-                label: `吃用 ${code}`,
+                label: `吃用 ${fmtHudTile(code)}`,
               });
             } catch {}
           }
@@ -253,12 +260,13 @@ function buildHudPayload(state) {
               viewport: state.viewport,
             });
             const sameTile = ma.tile === plan.tile;
+            const maTileText = fmtHudTile(ma.tile);
             const mlLbl =
               ma.actionType === "riichi"
-                ? `ML 立直${ma.tile}`
+                ? `ML 立直${maTileText}`
                 : sameTile && plan.actionType === "riichi"
-                  ? `ML 默听${ma.tile}`
-                  : `ML 切${ma.tile}`;
+                  ? `ML 默听${maTileText}`
+                  : `ML 切${maTileText}`;
             markers.push({
               kind: "tile",
               primary: false,
@@ -297,7 +305,7 @@ function buildHudPayload(state) {
                     primary: false,
                     normX: hpt.normX,
                     normY: hpt.normY,
-                    label: `ML ${cnMa}用 ${code}`,
+                    label: `ML ${cnMa}用 ${fmtHudTile(code)}`,
                   });
                 }
               }
@@ -318,8 +326,9 @@ function buildHudPayload(state) {
             isTsumoTile: Boolean(ma.isTsumoTile),
             viewport: state.viewport,
           });
-          const primaryLbl = ma.actionType === "riichi" ? `▼ 立直切 ${ma.tile}` : `▼ 切 ${ma.tile}`;
-          const mlLbl = ma.actionType === "riichi" ? `ML 立直${ma.tile}` : `ML ${ma.tile}`;
+          const maTileText = fmtHudTile(ma.tile);
+          const primaryLbl = ma.actionType === "riichi" ? `▼ 立直切 ${maTileText}` : `▼ 切 ${maTileText}`;
+          const mlLbl = ma.actionType === "riichi" ? `ML 立直${maTileText}` : `ML ${maTileText}`;
           markers.push({
             kind: "tile",
             primary: mlIsPrimary,
@@ -358,7 +367,7 @@ function buildHudPayload(state) {
                   primary: mlIsPrimary,
                   normX: hpt.normX,
                   normY: hpt.normY,
-                  label: mlIsPrimary ? `${cnMa}用 ${code}` : `ML ${cnMa}用 ${code}`,
+                  label: mlIsPrimary ? `${cnMa}用 ${fmtHudTile(code)}` : `ML ${cnMa}用 ${fmtHudTile(code)}`,
                 });
               }
             }

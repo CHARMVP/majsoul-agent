@@ -555,11 +555,23 @@ function renderPayload(payload) {
   $("posturePill").className = "pill " + (a.posture === "fold" ? "rose" : a.posture === "cautious" ? "amber" : "emerald");
   $("roundPill").textContent = `${t.roundLabel || ""} · 余${t.remainingTiles}`;
 
-  const fmtPlan = (p) => (p ? `${ACT_CN[p.actionType] || p.actionType}${p.tile ? " " + p.tile : ""}` : "");
+  const fmtTile = (code) => {
+    if (typeof code !== "string") return "";
+    const m = code.trim().match(/^0([mps])$/i);
+    return m ? `赤5${m[1].toLowerCase()}` : code;
+  };
+  const fmtPlan = (p) => {
+    if (!p) return "";
+    if (p.actionType === "chi" && p.meldShape) {
+      const used = Array.isArray(p.consumedTiles) && p.consumedTiles.length ? `（用${p.consumedTiles.map(fmtTile).join("")}）` : "";
+      return `吃 ${p.meldShape}${used}`;
+    }
+    return `${ACT_CN[p.actionType] || p.actionType}${p.tile ? " " + fmtTile(p.tile) : ""}`;
+  };
   const waitSec = ((st.llmConfig?.maxLlmWaitMs ?? 8000) / 1000).toFixed(1);
   const cleanMortalChoice =
     st.mortalAdvice?.actionType && st.mortalAdvice.actionType !== "wait"
-      ? `${ACT_CN[st.mortalAdvice.actionType] || st.mortalAdvice.actionType}${st.mortalAdvice.tile ? " " + st.mortalAdvice.tile : ""}`
+      ? fmtPlan(st.mortalAdvice)
       : "";
   const summaryTxt =
     eng === "mortal"
@@ -577,7 +589,13 @@ function renderPayload(payload) {
 
   const sh = a.currentShanten?.shanten;
   const shTxt = sh === -1 ? "和牌形" : sh === 0 ? "听牌" : `${sh}向听`;
-  $("heroMeta").textContent = `${shTxt} · 立直威胁: ${a.riichiThreatCount || 0}家`;
+  const valRef = a.recommendations?.[0]?.value || a.handValue;
+  const ptsTxt = valRef
+    ? valRef.exactTenpai && valRef.lowPoints !== valRef.highPoints
+      ? ` · 预估 ${valRef.lowPoints}~${valRef.highPoints}点`
+      : ` · 预估 ${valRef.expectedPoints}点`
+    : "";
+  $("heroMeta").textContent = `${shTxt}${ptsTxt} · 立直威胁: ${a.riichiThreatCount || 0}家`;
 
   const learn = st.latestLearning;
   if (learn && (learn.why || learn.effect)) {
