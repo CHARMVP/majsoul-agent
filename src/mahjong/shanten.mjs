@@ -474,8 +474,13 @@ export function evaluateTable(tableState = {}, options = {}) {
       isDealer,
       remainingTiles,
       openMeldTiles,
+      selfMelds,
       ukeireTiles: ukeire.tiles,
     });
+    const waitPtsText =
+      handValue.exactTenpai && handValue.lowPoints !== handValue.highPoints
+        ? `${handValue.lowPoints}~${handValue.highPoints}`
+        : `${handValue.expectedPoints}`;
     const callAdvice = evaluateCallOpportunity(tableState, {
       counts,
       visibleCounts,
@@ -514,8 +519,8 @@ export function evaluateTable(tableState = {}, options = {}) {
             ? {
                 type: "wait",
                 summary: isFuriten
-                  ? `听牌中（振听！仅可自摸），预估 ${handValue.expectedPoints} 点(${handValue.tier})，有效牌 ${ukeire.totalRemaining} 枚`
-                  : `听牌中（预估 ${handValue.expectedPoints} 点·${handValue.tier}），等待 ${ukeire.tiles.map((t) => t.label).join(" / ")}（共 ${ukeire.totalRemaining} 枚）`,
+                  ? `听牌中（振听！仅可自摸），预估 ${waitPtsText} 点(${handValue.tier})，有效牌 ${ukeire.totalRemaining} 枚`
+                  : `听牌中（预估 ${waitPtsText} 点·${handValue.tier}），等待 ${ukeire.tiles.map((t) => t.label).join(" / ")}（共 ${ukeire.totalRemaining} 枚）`,
               }
             : {
                 type: "wait",
@@ -569,6 +574,7 @@ export function evaluateTable(tableState = {}, options = {}) {
       isDealer,
       remainingTiles,
       openMeldTiles,
+      selfMelds,
       ukeireTiles: ukeire.tiles,
     });
 
@@ -701,6 +707,11 @@ export function evaluateTable(tableState = {}, options = {}) {
     posture = "cautious";
   }
 
+  const bestPtsText =
+    best?.value?.exactTenpai && best.value.lowPoints !== best.value.highPoints
+      ? `${best.value.lowPoints}~${best.value.highPoints}`
+      : `${best?.value?.expectedPoints ?? 0}`;
+
   let topAction;
   if (canTsumo) {
     topAction = {
@@ -715,7 +726,7 @@ export function evaluateTable(tableState = {}, options = {}) {
       tile: best.code,
       tileIndex: best.tileIndex,
       isTsumoTile: best.isTsumoTile,
-      summary: `建议【立直】并切 ${best.label}（${best.code}）· 预估 ${best.value.expectedPoints}点(${best.value.tier})，听 ${best.ukeireTiles.map((t) => t.label).join("/")} 共 ${best.ukeireCount} 枚`,
+      summary: `建议【立直】并切 ${best.label}（${best.code}）· 预估 ${bestPtsText}点(${best.value.tier})，听 ${best.ukeireTiles.map((t) => t.label).join("/")} 共 ${best.ukeireCount} 枚`,
     };
   } else if (posture === "fold" && best) {
     const safest = candidates.sort(
@@ -738,7 +749,7 @@ export function evaluateTable(tableState = {}, options = {}) {
       tile: best.code,
       tileIndex: best.tileIndex,
       isTsumoTile: best.isTsumoTile,
-      summary: `推荐切 ${best.label}（${best.code}）→ ${best.shanten === 0 ? "听牌" : `${best.shanten}向听`}，预估 ${best.value.expectedPoints}点(${best.value.tier})，进张 ${best.ukeireCount} 枚${routeText}`,
+      summary: `推荐切 ${best.label}（${best.code}）→ ${best.shanten === 0 ? "听牌" : `${best.shanten}向听`}，预估 ${bestPtsText}点(${best.value.tier})，进张 ${best.ukeireCount} 枚${routeText}`,
     };
   } else {
     topAction = { type: "wait", summary: "手牌为空，请先同步牌桌状态" };

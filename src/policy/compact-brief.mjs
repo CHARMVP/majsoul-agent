@@ -220,7 +220,11 @@ export function formatCompactTurnText(
         const safe = hasRiichi ? `/安${r.safety?.score ?? "?"}` : "";
         const riichi = r.canRiichi ? "/立" : "";
         const fur = r.isFuriten ? "/振" : "";
-        return `${r.code}${star}(${r.shanten}sh/${r.ukeireCount}/${r.value?.expectedPoints ?? ""}${safe}${riichi}${fur})`;
+        const ptsDisp =
+          r.value?.exactTenpai && r.value.lowPoints !== r.value.highPoints
+            ? `${r.value.lowPoints}~${r.value.highPoints}`
+            : `${r.value?.expectedPoints ?? ""}`;
+        return `${r.code}${star}(${r.shanten}sh/${r.ukeireCount}/${ptsDisp}${safe}${riichi}${fur})`;
       })
       .join(" ");
     lines.push(`推:${topStr}`);

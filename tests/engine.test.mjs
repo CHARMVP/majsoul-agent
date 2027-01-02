@@ -11,9 +11,10 @@ import {
   formatMpsz,
   parseSingleTile,
   parseTiles,
+  sortTiles,
   tilesToCounts,
 } from "../src/mahjong/tiles.mjs";
-import { estimateHandValue, hanToPoints } from "../src/mahjong/yaku.mjs";
+import { estimateHandValue, hanFuToPoints, hanToPoints } from "../src/mahjong/yaku.mjs";
 import {
   calculateShanten,
   estimateTileSafety,
@@ -709,7 +710,8 @@ test("OPT-07 & ISS-14..ISS-15: Open-meld suit threat avoids Round-4 6m deal-in, 
   };
   const ev3 = evaluateTable(r4Turn3, { profile: "balanced" });
   assert.ok(!ev3.recommendations[0].value.routes.some((r) => r.name.includes("混一色")));
-  assert.equal(ev3.recommendations[0].value.expectedPoints, 7800);
+  // 2 confirmed han (Riichi + 1 Dora 7m, Dealer 40 fu = 3900; uncompleted 1z pair no longer inflates to 7800!)
+  assert.equal(ev3.recommendations[0].value.expectedPoints, 3900);
   assert.ok(ev3.recommendations.slice(0, 2).some((r) => r.code === "7z"));
 
   // ISS-15: Round-4 Turn 4 exact hand -> cuts 7p (26 ukeire) over 9s (22 ukeire)!
@@ -2395,5 +2397,93 @@ test("Speed & review fixes: no false chi disagreement, live LLM fast-tsumogiri w
   assert.equal(expColon.tile, "9p");
   const expPass = expandTurnInput({ act: "pass" });
   assert.equal(expPass.actionType, "skip");
+});
+
+test("Exact Riichi Fu & Yaku scorer computes true 25/30/40 fu, tenpai low/high waits, Iipeikou, and open no-yaku 0 pts", () => {
+  // 1) True Riichi Ron scoring table across 25 / 30 / 40 fu
+  assert.equal(hanFuToPoints(2, 25, false), 1600);
+  assert.equal(hanFuToPoints(3, 25, false), 3200);
+  assert.equal(hanFuToPoints(4, 25, false), 6400);
+  assert.equal(hanFuToPoints(2, 30, false), 2000);
+  assert.equal(hanFuToPoints(3, 30, false), 3900);
+  assert.equal(hanFuToPoints(4, 30, false), 7700);
+  assert.equal(hanFuToPoints(4, 30, true), 11600);
+  assert.equal(hanFuToPoints(4, 40, false), 8000);
+
+  // 2) Tenpai low/high wait split: 234m 23p 567p 345s 88s waiting 1p (Riichi+Pinfu = 2000) vs 4p (Riichi+Pinfu+Tanyao = 3900)
+  const lhEval = evaluateTable({
+    roundWind: "E",
+    seatWind: "S",
+    remainingTiles: 45,
+    doraIndicators: ["9m"], // real dora 1m (0 in hand)
+    hand: ["2m", "3m", "4m", "2p", "3p", "5p", "6p", "7p", "3s", "4s", "5s", "8s", "8s"],
+    tsumo: null,
+  });
+  assert.equal(lhEval.handValue.exactTenpai, true);
+  assert.equal(lhEval.handValue.fu, 30);
+  assert.equal(lhEval.handValue.lowPoints, 2000);
+  assert.equal(lhEval.handValue.highPoints, 3900);
+  assert.equal(lhEval.handValue.damaPoints, 1500); // 1p Pinfu 1000 + 4p Pinfu+Tanyao 2000 -> avg 1500
+
+  // 3) Tenpai Chiitoitsu (0 dora): fixed 25 fu -> 3200 Riichi / 1600 Dama (no longer inflated to 8000!)
+  const chiiEval = evaluateTable({
+    roundWind: "E",
+    seatWind: "S",
+    remainingTiles: 40,
+    doraIndicators: ["8s"], // real dora 9s (0 in hand)
+    hand: ["2m", "2m", "4m", "4m", "6m", "6m", "1p", "1p", "9p", "9p", "3s", "3s", "7z"],
+    tsumo: null,
+  });
+  assert.equal(chiiEval.handValue.exactTenpai, true);
+  assert.equal(chiiEval.handValue.fu, 25);
+  assert.equal(chiiEval.handValue.expectedPoints, 3200);
+  assert.equal(chiiEval.handValue.damaPoints, 1600);
+
+  // 4) Tenpai Iipeikou + Pinfu + Riichi (3 han 30 fu = 3900, dama 2000)
+  const iipeiEval = evaluateTable({
+    roundWind: "E",
+    seatWind: "S",
+    remainingTiles: 40,
+    doraIndicators: ["8m"], // real dora 9m (0 in hand)
+    hand: ["2m", "2m", "3m", "3m", "4m", "4m", "5p", "6p", "7p", "3s", "4s", "9s", "9s"],
+    tsumo: null,
+  });
+  assert.equal(iipeiEval.handValue.exactTenpai, true);
+  assert.equal(iipeiEval.handValue.fu, 30);
+  assert.equal(iipeiEval.handValue.expectedPoints, 3900);
+  assert.ok(iipeiEval.handValue.routes.some((r) => r.name === "一杯口"));
+
+  // 5) Open tenpai hand with 0 yaku (even with 2 Dora) MUST score 0 points ("无役"), not fake 1300/5200!
+  const noYakuOpen = evaluateTable({
+    roundWind: "E",
+    seatWind: "S",
+    remainingTiles: 40,
+    doraIndicators: ["8s"], // real dora 9s (2 copies in hand!)
+    hand: ["4p", "5p", "6p", "7p", "8p", "9p", "2s", "3s", "9s", "9s"],
+    tsumo: null,
+    melds: { self: [{ tiles: ["1m", "2m", "3m"] }], right: [], across: [], left: [] },
+  });
+  assert.equal(noYakuOpen.handValue.exactTenpai, true);
+  assert.equal(noYakuOpen.handValue.expectedPoints, 0);
+  assert.equal(noYakuOpen.handValue.tier, "无役");
+
+  // 6) Mahjong Soul red-5 sort alignment: Akadora (0s) MUST sort LEFT of normal 5 (5s) so ML discard `5s` never highlights `0s`!
+  const redSortHand = sortTiles(parseTiles("11789m11p350677s")).map((t) => t.code);
+  assert.equal(redSortHand[8], "0s");
+  assert.equal(redSortHand[9], "5s");
+  const mlCutNormal5 = mapMjaiReactionToAction(
+    { type: "dahai", pai: "5s", tsumogiri: false },
+    null,
+    { hand: redSortHand, tsumo: "8s", availableActions: [] }
+  );
+  assert.equal(mlCutNormal5.tile, "5s");
+  assert.equal(mlCutNormal5.tileIndex, 9);
+  const mlCutRed5 = mapMjaiReactionToAction(
+    { type: "dahai", pai: "5sr", tsumogiri: false },
+    null,
+    { hand: redSortHand, tsumo: "8s", availableActions: [] }
+  );
+  assert.equal(mlCutRed5.tile, "0s");
+  assert.equal(mlCutRed5.tileIndex, 8);
 });
 

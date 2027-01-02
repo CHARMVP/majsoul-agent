@@ -226,7 +226,8 @@ export function parseTiles(input) {
 export function sortTiles(tiles) {
   return [...tiles].sort((a, b) => {
     if (a.id !== b.id) return a.id - b.id;
-    return (a.isRed ? 1 : 0) - (b.isRed ? 1 : 0);
+    // Mahjong Soul sorts Akadora (0m/0p/0s) to the LEFT of normal 5 (5m/5p/5s)
+    return (b.isRed ? 1 : 0) - (a.isRed ? 1 : 0);
   });
 }
 

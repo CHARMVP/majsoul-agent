@@ -150,6 +150,9 @@ function buildDirectBrief(state, wsStatus) {
       sh: r.shanten,
       uke: r.ukeireCount,
       pts: r.value?.expectedPoints ?? null,
+      ...(r.value?.exactTenpai && r.value.lowPoints !== r.value.highPoints
+        ? { ptsRange: `${r.value.lowPoints}~${r.value.highPoints}` }
+        : {}),
       ...(hasRiichi ? { safe: r.safety?.score ?? null } : {}),
       ...(r.canRiichi ? { canRiichi: true } : {}),
     })),
@@ -177,6 +180,12 @@ function formatCleanActionLabel(actionType, tile) {
   }
 }
 
+const fmtHudTile = (code) => {
+  if (typeof code !== "string") return "";
+  const m = code.trim().match(/^0([mps])$/i);
+  return m ? `赤5${m[1].toLowerCase()}` : code;
+};
+
 function buildHudPayload(state) {
   if (state.hudEnabled === false) return { enabled: false };
   const t = state.table;
@@ -193,6 +202,7 @@ function buildHudPayload(state) {
           (typeof s.normY === "number" && s.normY >= 0.85 && s.normX >= 0.1 && s.normX <= 0.88) ||
           (s.kind === "drag" && typeof s.toY === "number" && s.toY < s.y - 30);
         const cnAct = { discard: "切", riichi: "立直", pon: "碰", chi: "吃", kan: "杠", tsumo: "自摸", ron: "荣和", skip: "跳过" }[plan.actionType] || plan.actionType || "";
+        const tileText = fmtHudTile(plan.tile || "");
         markers.push({
           kind: isTile ? "tile" : "button",
           primary: true,
@@ -200,8 +210,8 @@ function buildHudPayload(state) {
           normY: s.normY,
           label: isTile
             ? plan.actionType === "riichi"
-              ? `▼ 立直切 ${plan.tile || ""}`
-              : `▼ 切 ${plan.tile || ""}`
+              ? `▼ 立直切 ${tileText}`
+              : `▼ 切 ${tileText}`
             : s.comboLabel
               ? `▼ 选 ${s.comboLabel}`
               : s.meldShape
@@ -227,7 +237,7 @@ function buildHudPayload(state) {
                 primary: true,
                 normX: pt.normX,
                 normY: pt.normY,
-                label: `吃用 ${code}`,
+                label: `吃用 ${fmtHudTile(code)}`,
               });
             } catch {}
           }
@@ -271,7 +281,7 @@ function buildHudPayload(state) {
               primary: false,
               normX: pt.normX,
               normY: pt.normY,
-              label: ma.actionType === "riichi" ? `ML 立直${ma.tile}` : `ML ${ma.tile}`,
+              label: ma.actionType === "riichi" ? `ML 立直${fmtHudTile(ma.tile)}` : `ML ${fmtHudTile(ma.tile)}`,
             });
           } else {
             const cnMa = cnMap[ma.actionType] || ma.actionType;
@@ -304,7 +314,7 @@ function buildHudPayload(state) {
                     primary: false,
                     normX: hpt.normX,
                     normY: hpt.normY,
-                    label: `ML ${cnMa}用 ${code}`,
+                    label: `ML ${cnMa}用 ${fmtHudTile(code)}`,
                   });
                 }
               }
@@ -330,7 +340,7 @@ function buildHudPayload(state) {
             primary: mlIsPrimary,
             normX: pt.normX,
             normY: pt.normY,
-            label: mlIsPrimary ? `▼ ${ma.actionType === "riichi" ? "立直 " : "切 "}${ma.tile}` : `ML ${ma.tile}`,
+            label: mlIsPrimary ? `▼ ${ma.actionType === "riichi" ? "立直 " : "切 "}${fmtHudTile(ma.tile)}` : `ML ${fmtHudTile(ma.tile)}`,
           });
         } else {
           const pt = getActionButtonTarget({
@@ -363,7 +373,7 @@ function buildHudPayload(state) {
                   primary: mlIsPrimary,
                   normX: hpt.normX,
                   normY: hpt.normY,
-                  label: mlIsPrimary ? `${cnMa}用 ${code}` : `ML ${cnMa}用 ${code}`,
+                  label: mlIsPrimary ? `${cnMa}用 ${fmtHudTile(code)}` : `ML ${cnMa}用 ${fmtHudTile(code)}`,
                 });
               }
             }
@@ -824,9 +834,11 @@ export async function startDesktopServer({
         viewport: state.viewport,
       });
       mortalSyncedMatches.add(matchId);
+      ctx.lastMortalError = null;
       if (res.action) return store.applyMortalDecision(matchId, res);
     } catch (err) {
-      console.error(`[mortal] react failed: ${err?.message || err}`);
+      ctx.lastMortalError = err?.message || String(err);
+      console.error(`[mortal] react failed: ${ctx.lastMortalError}`);
       mortalSyncedMatches.delete(matchId);
       if (!forceReplay) {
         const fullEvents = tracker.getRoundMjaiEvents();
@@ -839,9 +851,11 @@ export async function startDesktopServer({
               viewport: state.viewport,
             });
             mortalSyncedMatches.add(matchId);
+            ctx.lastMortalError = null;
             if (retryRes.action) return store.applyMortalDecision(matchId, retryRes);
           } catch (retryErr) {
-            console.error(`[mortal] replay failed: ${retryErr?.message || retryErr}`);
+            ctx.lastMortalError = retryErr?.message || String(retryErr);
+            console.error(`[mortal] replay failed: ${ctx.lastMortalError}`);
           }
         }
       }
@@ -920,6 +934,7 @@ export async function startDesktopServer({
         directLlmError: ctx.lastDirectError,
         mortalAvailable: mortal.available,
         mortalModel: mortal.modelName,
+        mortalError: ctx.lastMortalError || null,
         profile: state.profile,
         table: state.table,
         analysis: state.analysis,
@@ -1420,7 +1435,7 @@ export async function startDesktopServer({
           {
             shouldAct: canActNow,
             awaitingLlmDecision,
-            needsResync: Boolean(wsFrames.length > 0 && !wsStatus?.hasRound && !wsStatus?.roundEnded),
+            needsResync: Boolean(!wsStatus?.hasRound && !wsStatus?.roundEnded),
             animDelayMs,
             engine: state.engine || "local",
             paused: state.paused,
